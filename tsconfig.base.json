@@ -1,0 +1,28 @@
+{
+  "compilerOptions": {
+    "skipLibCheck": true,
+    "strict": true,
+    "noImplicitOverride": true,
+    "noFallthroughCasesInSwitch": true,
+    "noImplicitReturns": true,
+    "importHelpers": true,
+    "noUnusedLocals": false,
+    "noUnusedParameters": false,
+    "baseUrl": ".",
+    "paths": {
+      "@org/shared/types": ["libs/shared/types/src/index.ts"],
+      "@org/shared/utils": ["libs/shared/utils/src/index.ts"],
+      "@org/api/auth": ["libs/api/auth/src/index.ts"],
+      "@org/api/tasks": ["libs/api/tasks/src/index.ts"],
+      "@org/api/chat": ["libs/api/chat/src/index.ts"],
+      "@org/api/admin": ["libs/api/admin/src/index.ts"],
+      "@org/api/reports": ["libs/api/reports/src/index.ts"],
+      "@org/ai/embeddings": ["libs/ai/embeddings/src/index.ts"],
+      "@org/ai/rag": ["libs/ai/rag/src/index.ts"],
+      "@org/ai/intents": ["libs/ai/intents/src/index.ts"],
+      "@org/ai/guardrails": ["libs/ai/guardrails/src/index.ts"],
+      "@org/ai/insights": ["libs/ai/insights/src/index.ts"],
+      "@org/web/ui": ["libs/web/ui/src/index.ts"]
+    }
+  }
+}

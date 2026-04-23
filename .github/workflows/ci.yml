@@ -1,0 +1,151 @@
+name: CI
+
+on:
+  push:
+    branches: [main, develop]
+  pull_request:
+    branches: [main]
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  lint:
+    name: Lint
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+      - run: npm ci --legacy-peer-deps
+      - run: npx nx run-many --target=lint --all --parallel=3
+        continue-on-error: true
+
+  build:
+    name: Build
+    runs-on: ubuntu-latest
+    needs: lint
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+      - run: npm ci --legacy-peer-deps
+      - name: Generate Prisma client
+        run: npm run db:generate
+      - name: Build API
+        run: npx nx build api
+      - name: Build Web
+        run: npx nx build web
+
+  test-api:
+    name: API Unit Tests
+    runs-on: ubuntu-latest
+    needs: build
+
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: taskdb_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+
+    env:
+      DATABASE_URL: postgresql://postgres:postgres@localhost:5432/taskdb_test
+      JWT_SECRET: test-secret-for-ci-only-must-be-32chars!
+      JWT_ACCESS_EXPIRY: 15m
+      JWT_REFRESH_EXPIRY: 7d
+      LLM_PROVIDER: ollama
+      LLM_API_KEY: ollama
+      LLM_MODEL: llama3.2
+      LLM_BASE_URL: http://localhost:11434/v1
+      EMBEDDING_PROVIDER: ollama
+      EMBEDDING_API_KEY: ollama
+      EMBEDDING_MODEL: nomic-embed-text
+      EMBEDDING_DIMENSIONS: '768'
+      EMBEDDING_BASE_URL: http://localhost:11434/v1
+      CANARY_TOKEN: __SYSTEM_BOUNDARY_42__
+      FEATURE_GUARDRAILS: 'true'
+      FEATURE_AUTO_TAGGING: 'true'
+      FEATURE_INTENT_DETECTION: 'true'
+      LOG_LLM_INTERACTIONS: 'false'
+
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+      - run: npm ci --legacy-peer-deps
+      - name: Generate Prisma client
+        run: npm run db:generate
+      - name: Run API unit tests with coverage
+        run: npm run test:api:cov
+      - name: Upload API coverage
+        if: always()
+        uses: codecov/codecov-action@v4
+        with:
+          files: ./coverage/apps/api/lcov.info
+          flags: api
+        continue-on-error: true
+
+  test-libs:
+    name: Library Unit Tests
+    runs-on: ubuntu-latest
+    needs: build
+
+    env:
+      LLM_PROVIDER: ollama
+      LLM_API_KEY: ollama
+      LLM_MODEL: llama3.2
+      LLM_BASE_URL: http://localhost:11434/v1
+      EMBEDDING_PROVIDER: ollama
+      EMBEDDING_API_KEY: ollama
+      EMBEDDING_MODEL: nomic-embed-text
+      EMBEDDING_DIMENSIONS: '768'
+      EMBEDDING_BASE_URL: http://localhost:11434/v1
+      CANARY_TOKEN: __SYSTEM_BOUNDARY_42__
+      FEATURE_GUARDRAILS: 'true'
+      FEATURE_AUTO_TAGGING: 'true'
+      FEATURE_INTENT_DETECTION: 'true'
+      JWT_SECRET: test-secret-for-ci-only-must-be-32chars!
+
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+      - run: npm ci --legacy-peer-deps
+      - name: Generate Prisma client
+        run: npm run db:generate
+      - name: Run library tests
+        run: npx nx run-many --target=test --projects='tag:type:lib' --parallel=3 --passWithNoTests
+        continue-on-error: true
+
+  test-web:
+    name: Web Unit Tests
+    runs-on: ubuntu-latest
+    needs: build
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+      - run: npm ci --legacy-peer-deps
+      - name: Run web unit tests
+        run: npx nx test web --passWithNoTests
+        continue-on-error: true

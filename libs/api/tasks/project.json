@@ -1,0 +1,16 @@
+{
+  "name": "tasks",
+  "$schema": "../../../node_modules/nx/schemas/project-schema.json",
+  "sourceRoot": "libs/api/tasks/src",
+  "projectType": "library",
+  "tags": ["scope:api", "type:lib"],
+  "targets": {
+    "test": {
+      "executor": "@nx/jest:jest",
+      "outputs": ["{workspaceRoot}/coverage/{projectRoot}"],
+      "options": {
+        "jestConfig": "libs/api/tasks/jest.config.cts"
+      }
+    }
+  }
+}

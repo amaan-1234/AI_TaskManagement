@@ -1,24 +1,32 @@
-import { Component, OnInit, signal, computed, effect } from '@angular/core';
+import { Component, OnInit, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { RouterLink } from '@angular/router';
 import { SlicePipe, DatePipe } from '@angular/common';
 import { ScrollingModule } from '@angular/cdk/scrolling';
-import { TasksService, Task, TaskFilter, TaskStatus, TaskPriority } from '../../core/services/tasks.service';
+import { TasksService, Task, TaskFilter, TaskStatus, TaskPriority, TagSuggestions } from '../../core/services/tasks.service';
+import { AuthService } from '../../core/services/auth.service';
 import { ChatPanelComponent } from '../chat/chat-panel.component';
 
 const STATUS_COLORS: Record<TaskStatus, string> = {
-  TODO: 'var(--badge-gray-text)',
-  IN_PROGRESS: 'var(--badge-blue-text)',
-  IN_REVIEW: 'var(--badge-purple-text)',
-  DONE: 'var(--badge-green-text)',
-  BLOCKED: 'var(--badge-red-text)',
+  TODO:        '#374151',
+  IN_PROGRESS: '#1d4ed8',
+  IN_REVIEW:   '#6d28d9',
+  DONE:        '#15803d',
+  BLOCKED:     '#dc2626',
+};
+const STATUS_BG: Record<TaskStatus, string> = {
+  TODO:        '#f3f4f6',
+  IN_PROGRESS: '#dbeafe',
+  IN_REVIEW:   '#ede9fe',
+  DONE:        '#dcfce7',
+  BLOCKED:     '#fee2e2',
 };
 
 const PRIORITY_COLORS: Record<TaskPriority, string> = {
-  CRITICAL: 'var(--badge-red-text)',
-  HIGH: 'var(--badge-orange-text)',
-  MEDIUM: 'var(--badge-yellow-text)',
-  LOW: 'var(--badge-green-text)',
+  CRITICAL: '#ef4444',
+  HIGH:     '#f97316',
+  MEDIUM:   '#eab308',
+  LOW:      '#22c55e',
 };
 
 @Component({
@@ -26,23 +34,44 @@ const PRIORITY_COLORS: Record<TaskPriority, string> = {
   standalone: true,
   imports: [FormsModule, RouterLink, ChatPanelComponent, ScrollingModule, SlicePipe, DatePipe],
   template: `
-    <div class="layout">
+    <div class="app-layout">
       <!-- Sidebar -->
-      <aside class="sidebar">
-        <div class="sidebar-header">
-          <span class="logo">AI Tasks</span>
+      <aside class="app-sidebar">
+        <div class="sidebar-logo">
+          <div class="sidebar-logo-icon">✦</div>
+          AI Tasks
         </div>
-        <nav>
-          <a routerLink="/dashboard" class="nav-item">Dashboard</a>
-          <a routerLink="/tasks" class="nav-item active">Tasks</a>
+        <nav class="sidebar-nav">
+          <a routerLink="/dashboard" class="nav-item">
+            <svg class="nav-icon" viewBox="0 0 20 20" fill="currentColor"><path d="M10.707 2.293a1 1 0 00-1.414 0l-7 7a1 1 0 001.414 1.414L4 10.414V17a1 1 0 001 1h2a1 1 0 001-1v-2a1 1 0 011-1h2a1 1 0 011 1v2a1 1 0 001 1h2a1 1 0 001-1v-6.586l.293.293a1 1 0 001.414-1.414l-7-7z"/></svg>
+            Home
+          </a>
+          <button class="nav-item" (click)="chatOpen.set(true)">
+            <svg class="nav-icon" viewBox="0 0 20 20" fill="currentColor"><path d="M2 5a2 2 0 012-2h7a2 2 0 012 2v4a2 2 0 01-2 2H9l-3 3v-3H4a2 2 0 01-2-2V5z"/><path d="M15 7v2a4 4 0 01-4 4H9.828l-1.766 1.767c.28.149.599.233.938.233h2l3 3v-3h2a2 2 0 002-2V9a2 2 0 00-2-2h-1z"/></svg>
+            AI Assistant
+          </button>
+          <a routerLink="/tasks" class="nav-item active">
+            <svg class="nav-icon" viewBox="0 0 20 20" fill="currentColor"><path d="M9 2a1 1 0 000 2h2a1 1 0 100-2H9z"/><path fill-rule="evenodd" d="M4 5a2 2 0 012-2 3 3 0 003 3h2a3 3 0 003-3 2 2 0 012 2v11a2 2 0 01-2 2H6a2 2 0 01-2-2V5zm3 4a1 1 0 000 2h.01a1 1 0 100-2H7zm3 0a1 1 0 000 2h3a1 1 0 100-2h-3zm-3 4a1 1 0 100 2h.01a1 1 0 100-2H7zm3 0a1 1 0 100 2h3a1 1 0 100-2h-3z" clip-rule="evenodd"/></svg>
+            My Tasks
+          </a>
+          @if (authService.isAdmin()) {
+            <a routerLink="/admin" class="nav-item">
+              <svg class="nav-icon" viewBox="0 0 20 20" fill="currentColor"><path d="M13 6a3 3 0 11-6 0 3 3 0 016 0zM18 8a2 2 0 11-4 0 2 2 0 014 0zM14 15a4 4 0 00-8 0v1h8v-1zM6 8a2 2 0 11-4 0 2 2 0 014 0zM16 18v-1a5.972 5.972 0 00-.75-2.906A3.005 3.005 0 0119 15v1h-3zM4.75 12.094A5.973 5.973 0 004 15v1H1v-1a3 3 0 013.75-2.906z"/></svg>
+              Members
+            </a>
+          }
         </nav>
-        <button class="chat-btn" (click)="chatOpen.set(!chatOpen())">
-          💬 Ask AI
-        </button>
+        <div class="sidebar-user">
+          <div class="user-avatar-sm">{{ (authService.currentUser()?.name ?? 'U').charAt(0).toUpperCase() }}</div>
+          <div class="user-info-sm">
+            <div class="user-name-sm">{{ authService.currentUser()?.name ?? 'User' }}</div>
+            <div class="user-role-sm">{{ authService.currentRole() }}</div>
+          </div>
+        </div>
       </aside>
 
       <!-- Main content -->
-      <main class="main">
+      <main class="app-main" style="padding:28px 32px">
         <div class="toolbar">
           <h1>Tasks</h1>
           <div class="filters">
@@ -78,7 +107,9 @@ const PRIORITY_COLORS: Record<TaskPriority, string> = {
             </select>
           </div>
 
-          <button class="btn-primary" (click)="showCreateForm.set(true)">+ New Task</button>
+          @if (authService.currentRole() !== 'VIEWER') {
+            <button class="btn-primary" (click)="showCreateForm.set(true)">+ New Task</button>
+          }
         </div>
 
         <!-- Create task form -->
@@ -88,7 +119,7 @@ const PRIORITY_COLORS: Record<TaskPriority, string> = {
               <h2>New Task</h2>
               <div class="field">
                 <label>Title *</label>
-                <input type="text" [(ngModel)]="newTask.title" placeholder="Task title" />
+                <input type="text" [(ngModel)]="newTask.title" (input)="onTitleChange()" placeholder="Task title" />
               </div>
               <div class="field">
                 <label>Description</label>
@@ -109,16 +140,29 @@ const PRIORITY_COLORS: Record<TaskPriority, string> = {
                   <input type="date" [(ngModel)]="newTask.dueDate" />
                 </div>
               </div>
+              @if (suggestionsLoading()) {
+                <p class="suggest-hint">✨ Generating AI suggestions…</p>
+              }
               @if (tagSuggestions()) {
                 <div class="suggestions">
-                  <p>AI Suggestions (confidence: {{ (tagSuggestions()!.confidence * 100).toFixed(0) }}%)</p>
+                  <p>✨ AI Suggestions <span class="conf">({{ (tagSuggestions()!.confidence * 100).toFixed(0) }}% confident)</span> — click to apply</p>
                   <div class="chips">
-                    <span class="chip category" (click)="applyCategory()">{{ tagSuggestions()!.category }}</span>
-                    <span class="chip priority" (click)="applyPriority()">{{ tagSuggestions()!.priority }}</span>
+                    <span class="chip category" [class.applied]="newTask.category === tagSuggestions()!.category" (click)="applyCategory()">
+                      📁 {{ tagSuggestions()!.category }}
+                    </span>
+                    <span class="chip priority" [class.applied]="newTask.priority === tagSuggestions()!.priority" (click)="applyPriority()">
+                      ⚡ {{ tagSuggestions()!.priority }}
+                    </span>
+                    <span class="chip effort" [class.applied]="newTask.effortEstimate === tagSuggestions()!.effortEstimate" (click)="applyEffort()">
+                      ⏱ {{ tagSuggestions()!.effortEstimate }}
+                    </span>
                     @for (tag of tagSuggestions()!.tags; track tag) {
-                      <span class="chip tag">{{ tag }}</span>
+                      <span class="chip tag" [class.applied]="isTagSelected(tag)" (click)="toggleTag(tag)">
+                        #{{ tag }}
+                      </span>
                     }
                   </div>
+                  <button class="apply-all-btn" (click)="applyAllSuggestions()">Apply All</button>
                 </div>
               }
               <div class="form-actions">
@@ -139,42 +183,46 @@ const PRIORITY_COLORS: Record<TaskPriority, string> = {
           </div>
         } @else if (tasksService.tasks().length === 0) {
           <div class="empty-state">
-            <p>No tasks found. Create your first task or ask the AI assistant!</p>
+            <div class="empty-illustration">📋</div>
+            <h3 class="empty-title">{{ filter.search ? 'No matching tasks' : 'No tasks yet' }}</h3>
+            <p class="empty-desc">
+              {{ filter.search
+                ? 'Try a different search term or clear the filter.'
+                : 'Create your first task or ask the AI assistant to create one for you.'
+              }}
+            </p>
+            @if (!filter.search && authService.currentRole() !== 'VIEWER') {
+              <button class="btn-primary" (click)="showCreateForm.set(true)" style="margin-top:16px">+ Create First Task</button>
+            }
           </div>
         } @else {
-          <cdk-virtual-scroll-viewport itemSize="180" class="task-viewport">
+          <cdk-virtual-scroll-viewport itemSize="64" class="task-viewport">
             <div class="task-grid">
               @for (task of tasksService.tasks(); track task.id) {
                 <div class="task-card" [routerLink]="['/tasks', task.id]">
-                  <div class="task-header">
-                    <span class="priority-badge" [style.background]="getPriorityColor(task.priority)">
-                      {{ task.priority }}
-                    </span>
-                    <span class="status-badge" [style.background]="getStatusColor(task.status)">
+                  <div class="task-priority-dot" [style.background]="getPriorityColor(task.priority)"></div>
+                  <div class="task-body">
+                    <div class="task-title">{{ task.title }}</div>
+                    @if (task.description) {
+                      <div class="task-desc">{{ task.description | slice:0:80 }}{{ task.description.length > 80 ? '…' : '' }}</div>
+                    }
+                  </div>
+                  <div class="task-meta">
+                    <span class="status-badge" [style.background]="getStatusBg(task.status)" [style.color]="getStatusColor(task.status)">
                       {{ task.status.replace('_', ' ') }}
                     </span>
-                  </div>
-                  <h3 class="task-title">{{ task.title }}</h3>
-                  @if (task.description) {
-                    <p class="task-desc">{{ task.description | slice:0:100 }}{{ task.description.length > 100 ? '…' : '' }}</p>
-                  }
-                  <div class="task-footer">
-                    @if (task.assignee) {
-                      <span class="assignee">👤 {{ task.assignee.name }}</span>
+                    @if (task.recurrence) {
+                      <span class="recurrence-badge" [title]="'Repeats ' + task.recurrence">🔁 {{ task.recurrence }}</span>
                     }
                     @if (task.dueDate) {
-                      <span class="due-date" [class.overdue]="isOverdue(task.dueDate)">
-                        📅 {{ task.dueDate | date:'MMM d' }}
+                      <span class="task-footer" [class.overdue]="isOverdue(task.dueDate)">
+                        {{ task.dueDate | date:'MMM d' }}
                       </span>
                     }
+                    @if (task.assignee) {
+                      <span class="task-footer">{{ task.assignee.name }}</span>
+                    }
                   </div>
-                  @if (task.tags.length) {
-                    <div class="tag-row">
-                      @for (tag of task.tags.slice(0,3); track tag) {
-                        <span class="tag">{{ tag }}</span>
-                      }
-                    </div>
-                  }
                 </div>
               }
             </div>
@@ -190,74 +238,110 @@ const PRIORITY_COLORS: Record<TaskPriority, string> = {
       </main>
 
       <!-- Chat drawer -->
+      @if (!chatOpen()) {
+        <button class="ai-fab" (click)="chatOpen.set(true)" title="Open AI Assistant">
+          <span class="fab-dot"></span>
+          <span class="fab-icon">✦</span>
+          Ask AI
+        </button>
+      }
       <app-chat-panel [open]="chatOpen()" (closePanel)="chatOpen.set(false)" />
     </div>
   `,
   styles: [`
-    .layout { display:flex; min-height:100vh; background:var(--bg-secondary); }
-    .sidebar { width:220px; background:var(--bg-primary); border-right:1px solid var(--border-color); display:flex; flex-direction:column; padding:20px 0; flex-shrink:0; }
-    .sidebar-header { padding:0 20px 20px; }
-    .logo { font-size:1.1rem; font-weight:700; color:var(--color-primary); }
-    .nav-item { display:block; padding:10px 20px; color:var(--text-secondary); text-decoration:none; border-radius:0; transition:background .15s; }
-    .nav-item:hover,.nav-item.active { background:var(--bg-secondary); color:var(--text-primary); }
-    .chat-btn { margin:auto 16px 20px; padding:10px; background:var(--color-primary); color:#fff; border:none; border-radius:8px; cursor:pointer; font-weight:600; }
-    .main { flex:1; padding:24px; overflow:auto; }
-    .toolbar { display:flex; align-items:center; gap:12px; margin-bottom:24px; flex-wrap:wrap; }
-    .toolbar h1 { margin:0; font-size:1.5rem; font-weight:700; }
-    .filters { display:flex; gap:8px; flex:1; flex-wrap:wrap; }
-    .search-wrap { display:flex; gap:4px; flex:1; min-width:200px; }
-    .search-input { flex:1; padding:8px 12px; border:1px solid var(--border-color); border-radius:8px; background:var(--bg-input); color:var(--text-primary); }
-    .toggle-search { padding:8px 12px; border:1px solid var(--border-color); border-radius:8px; cursor:pointer; background:var(--bg-primary); font-size:.8rem; }
-    .toggle-search.active { background:var(--color-primary); color:#fff; border-color:var(--color-primary); }
-    select { padding:8px 12px; border:1px solid var(--border-color); border-radius:8px; background:var(--bg-input); color:var(--text-primary); }
-    .btn-primary { padding:9px 18px; background:var(--color-primary); color:#fff; border:none; border-radius:8px; cursor:pointer; font-weight:600; white-space:nowrap; }
-    .btn-secondary { padding:9px 18px; background:transparent; color:var(--text-primary); border:1px solid var(--border-color); border-radius:8px; cursor:pointer; }
-    .task-grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(300px,1fr)); gap:16px; }
-    .task-card { background:var(--bg-primary); border-radius:12px; padding:16px; cursor:pointer; border:1px solid var(--border-color); transition:box-shadow .15s,transform .15s; }
-    .task-card:hover { box-shadow:0 4px 16px rgba(0,0,0,.12); transform:translateY(-2px); }
-    .task-header { display:flex; gap:8px; margin-bottom:10px; }
-    .priority-badge,.status-badge { padding:3px 8px; border-radius:20px; font-size:.72rem; font-weight:600; color:#fff; }
-    .task-title { margin:0 0 6px; font-size:1rem; font-weight:600; }
-    .task-desc { color:var(--text-secondary); font-size:.875rem; margin:0 0 10px; }
-    .task-footer { display:flex; gap:12px; font-size:.8rem; color:var(--text-secondary); }
-    .overdue { color:#dc2626 !important; }
-    .tag-row { display:flex; flex-wrap:wrap; gap:4px; margin-top:8px; }
-    .tag { background:var(--bg-secondary); padding:2px 8px; border-radius:20px; font-size:.75rem; color:var(--text-secondary); }
-    .pagination { display:flex; align-items:center; gap:12px; margin-top:24px; justify-content:center; }
-    .pagination button { padding:8px 16px; border:1px solid var(--border-color); border-radius:8px; cursor:pointer; background:var(--bg-primary); }
-    .pagination button:disabled { opacity:.5; cursor:not-allowed; }
-    .task-viewport { height: calc(100vh - 220px); }
-    .loading,.empty-state { text-align:center; padding:60px; color:var(--text-secondary); }
-    .error-state { text-align:center; padding:60px; color:var(--error-text); }
+    /* Toolbar */
+    .toolbar { display:flex; align-items:center; gap:12px; margin-bottom:22px; flex-wrap:wrap; }
+    .toolbar h1 { margin:0; font-size:1.4rem; font-weight:700; letter-spacing:-.02em; flex-shrink:0; }
+    .filters { display:flex; gap:8px; flex:1; flex-wrap:wrap; align-items:center; }
+    .search-wrap { display:flex; gap:0; flex:1; min-width:200px; background:#fff; border:1.5px solid var(--border-color); border-radius:var(--radius-md); overflow:hidden; transition:border-color .15s,box-shadow .15s; }
+    .search-wrap:focus-within { border-color:var(--color-primary); box-shadow:0 0 0 3px rgba(99,102,241,.1); }
+    .search-input { flex:1; padding:9px 14px; border:none; background:transparent; color:var(--text-primary); outline:none; font-size:.875rem; }
+    .search-input::placeholder { color:var(--text-muted); }
+    .toggle-search { padding:8px 14px; border:none; border-left:1px solid var(--border-color); cursor:pointer; background:var(--bg-input); font-size:.78rem; font-weight:600; color:var(--text-secondary); transition:background .15s; white-space:nowrap; }
+    .toggle-search.active { background:var(--color-primary); color:#fff; }
+    select { padding:9px 12px; border:1.5px solid var(--border-color); border-radius:var(--radius-md); background:#fff; color:var(--text-primary); font-size:.875rem; outline:none; cursor:pointer; }
+    select:focus { border-color:var(--color-primary); }
+    .btn-primary { padding:9px 18px; background:var(--color-primary); color:#fff; border:none; border-radius:var(--radius-md); cursor:pointer; font-weight:600; font-size:.875rem; white-space:nowrap; transition:background .15s,box-shadow .15s; }
+    .btn-primary:hover { background:var(--color-primary-hover); box-shadow:0 4px 12px rgba(99,102,241,.35); }
+    .btn-secondary { padding:9px 18px; background:#fff; color:var(--text-secondary); border:1.5px solid var(--border-color); border-radius:var(--radius-md); cursor:pointer; font-size:.875rem; transition:background .15s; }
+    .btn-secondary:hover { background:var(--bg-hover); }
+
+    /* Task list rows */
+    .task-viewport { height:calc(100vh - 200px); }
+    .task-grid { display:flex; flex-direction:column; gap:8px; }
+    .task-card {
+      background:#fff; border-radius:var(--radius-md); padding:14px 18px;
+      cursor:pointer; border:1.5px solid var(--border-color);
+      display:flex; align-items:center; gap:14px;
+      transition:box-shadow var(--transition), border-color var(--transition), transform var(--transition);
+    }
+    .task-card:hover { box-shadow:var(--shadow-md); border-color:var(--color-primary-mid); transform:translateY(-1px); }
+    .task-priority-dot { width:10px; height:10px; border-radius:50%; flex-shrink:0; }
+    .task-body { flex:1; min-width:0; }
+    .task-title { font-size:.9rem; font-weight:600; color:var(--text-primary); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+    .task-desc { color:var(--text-muted); font-size:.8rem; margin-top:2px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+    .task-meta { display:flex; gap:8px; align-items:center; flex-shrink:0; flex-wrap:wrap; }
+    .task-header { display:flex; gap:6px; margin-bottom:6px; }
+    .priority-badge,.status-badge { padding:2px 9px; border-radius:var(--radius-pill); font-size:.7rem; font-weight:600; }
+    .task-footer { display:flex; gap:10px; font-size:.78rem; color:var(--text-secondary); margin-top:6px; }
+    .overdue { color:#dc2626 !important; font-weight:600; }
+    .tag-row { display:flex; flex-wrap:wrap; gap:4px; margin-top:6px; }
+    .tag { background:var(--bg-page); padding:2px 8px; border-radius:var(--radius-pill); font-size:.72rem; color:var(--text-secondary); border:1px solid var(--border-color); }
+    .recurrence-badge { padding:2px 8px; background:#f0fdf4; color:#15803d; border:1px solid #86efac; border-radius:var(--radius-pill); font-size:.72rem; font-weight:600; }
+
+    /* States */
+    .loading,.empty-state { text-align:center; padding:80px 40px; color:var(--text-secondary); }
+    .empty-illustration { font-size:3rem; margin-bottom:14px; }
+    .empty-title { font-size:1.1rem; font-weight:700; color:var(--text-primary); margin:0 0 8px; }
+    .empty-desc { font-size:.875rem; color:var(--text-secondary); max-width:360px; margin:0 auto; line-height:1.6; }
+    .error-state { text-align:center; padding:60px; color:#dc2626; }
     .error-state button { margin-top:12px; }
-    .create-form-overlay { position:fixed; inset:0; background:rgba(0,0,0,.4); display:flex; align-items:center; justify-content:center; z-index:100; }
-    .create-form { background:var(--bg-primary); border-radius:16px; padding:32px; width:500px; max-width:95vw; }
-    .create-form h2 { margin:0 0 20px; }
-    .field { display:flex; flex-direction:column; gap:6px; margin-bottom:14px; }
-    .field label { font-size:.875rem; font-weight:500; color:var(--text-secondary); }
-    .field input,.field select,.field textarea { padding:10px 14px; border:1px solid var(--border-color); border-radius:8px; font-size:1rem; background:var(--bg-input); color:var(--text-primary); font-family:inherit; }
+
+    /* Pagination */
+    .pagination { display:flex; align-items:center; gap:10px; margin-top:20px; justify-content:center; font-size:.875rem; color:var(--text-secondary); }
+    .pagination button { padding:7px 16px; border:1.5px solid var(--border-color); border-radius:var(--radius-md); cursor:pointer; background:#fff; font-size:.875rem; transition:background .15s; }
+    .pagination button:hover:not(:disabled) { background:var(--bg-hover); }
+    .pagination button:disabled { opacity:.4; cursor:not-allowed; }
+
+    /* Create form modal */
+    .create-form-overlay { position:fixed; inset:0; background:rgba(15,23,42,.35); backdrop-filter:blur(4px); display:flex; align-items:center; justify-content:center; z-index:200; animation:fadeIn .15s ease; }
+    .create-form { background:#fff; border-radius:var(--radius-xl); padding:32px; width:520px; max-width:95vw; box-shadow:var(--shadow-lg); border:1px solid var(--border-color); }
+    .create-form h2 { margin:0 0 22px; font-size:1.25rem; font-weight:700; letter-spacing:-.02em; }
+    .field { display:flex; flex-direction:column; gap:5px; margin-bottom:14px; }
+    .field label { font-size:.75rem; font-weight:600; color:var(--text-secondary); text-transform:uppercase; letter-spacing:.05em; }
+    .field input,.field select,.field textarea { padding:10px 13px; border:1.5px solid var(--border-color); border-radius:var(--radius-md); font-size:.9rem; background:var(--bg-input); color:var(--text-primary); font-family:inherit; outline:none; transition:border-color .15s,box-shadow .15s; }
+    .field input:focus,.field select:focus,.field textarea:focus { border-color:var(--color-primary); box-shadow:0 0 0 3px rgba(99,102,241,.1); }
     .row { display:grid; grid-template-columns:1fr 1fr; gap:12px; }
-    .form-actions { display:flex; gap:12px; justify-content:flex-end; margin-top:20px; }
-    .suggestions { background:var(--bg-secondary); border-radius:8px; padding:12px; margin-bottom:16px; }
-    .suggestions p { margin:0 0 8px; font-size:.875rem; font-weight:600; }
-    .chips { display:flex; flex-wrap:wrap; gap:8px; }
-    .chip { padding:4px 12px; border-radius:20px; font-size:.8rem; cursor:pointer; border:1px dashed; }
+    .form-actions { display:flex; gap:10px; justify-content:flex-end; margin-top:22px; }
+    .suggest-hint { color:var(--color-primary); font-size:.8rem; margin:0 0 8px; font-weight:500; }
+    .suggestions { background:var(--color-primary-light); border-radius:var(--radius-md); padding:14px; margin-bottom:16px; border:1.5px solid var(--color-primary-mid); }
+    .suggestions p { margin:0 0 10px; font-size:.875rem; font-weight:600; color:var(--color-primary); }
+    .conf { font-weight:400; color:var(--text-secondary); font-size:.78rem; }
+    .chips { display:flex; flex-wrap:wrap; gap:8px; margin-bottom:10px; }
+    .chip { padding:4px 12px; border-radius:var(--radius-pill); font-size:.78rem; cursor:pointer; border:1.5px dashed; transition:all .15s; }
+    .chip.applied { border-style:solid; font-weight:600; opacity:1; }
+    .chip:not(.applied) { opacity:.65; }
     .chip.category { background:var(--chip-category-bg); color:var(--chip-category-text); border-color:var(--chip-category-border); }
-    .chip.priority { background:var(--chip-priority-bg); color:var(--chip-priority-text); border-color:var(--chip-priority-border); }
-    .chip.tag { background:var(--chip-tag-bg); color:var(--chip-tag-text); border-color:var(--chip-tag-border); }
+    .chip.priority  { background:var(--chip-priority-bg);  color:var(--chip-priority-text);  border-color:var(--chip-priority-border); }
+    .chip.effort    { background:#e0f2fe; color:#0369a1; border-color:#38bdf8; }
+    .chip.tag       { background:var(--chip-tag-bg);       color:var(--chip-tag-text);       border-color:var(--chip-tag-border); }
+    .apply-all-btn  { padding:4px 14px; font-size:.78rem; background:var(--color-primary); color:#fff; border:none; border-radius:var(--radius-pill); cursor:pointer; font-weight:600; }
   `],
 })
 export class TaskListComponent implements OnInit {
-  filter: TaskFilter = { page: 1, limit: 20 };
+  filter: TaskFilter = { page: 1, limit: 20, status: '' as any, priority: '' as any };
   error = signal('');
   showCreateForm = signal(false);
   chatOpen = signal(false);
-  tagSuggestions = signal<{ category: string; priority: string; tags: string[]; confidence: number } | null>(null);
-  newTask: Partial<{ title: string; description: string; priority: TaskPriority; dueDate: string }> = { priority: 'MEDIUM' };
+  tagSuggestions = signal<TagSuggestions | null>(null);
+  suggestionsLoading = signal(false);
+  selectedTags = signal<Set<string>>(new Set());
+  newTask: Partial<{ title: string; description: string; priority: TaskPriority; dueDate: string; category: string; tags: string[]; effortEstimate: string }> = { priority: 'MEDIUM' };
 
   private searchDebounce: ReturnType<typeof setTimeout> | null = null;
+  private suggestionDebounce: ReturnType<typeof setTimeout> | null = null;
 
-  constructor(readonly tasksService: TasksService) {}
+  constructor(readonly tasksService: TasksService, readonly authService: AuthService) {}
 
   ngOnInit() {
     this.loadTasks();
@@ -283,28 +367,69 @@ export class TaskListComponent implements OnInit {
     this.loadTasks();
   }
 
+  onTitleChange() {
+    const title = this.newTask.title?.trim() ?? '';
+    if (this.suggestionDebounce) clearTimeout(this.suggestionDebounce);
+    if (title.length < 3) { this.tagSuggestions.set(null); return; }
+
+    this.suggestionsLoading.set(true);
+    this.suggestionDebounce = setTimeout(() => {
+      this.tasksService.suggestTagsPreCreate(title, this.newTask.description).subscribe({
+        next: res => {
+          this.tagSuggestions.set(res.data);
+          this.suggestionsLoading.set(false);
+        },
+        error: () => this.suggestionsLoading.set(false),
+      });
+    }, 1200);
+  }
+
   createTask() {
     if (!this.newTask.title) return;
-    this.tasksService.createTask(this.newTask).subscribe({
-      next: (res) => {
-        if (res.meta?.['suggestions']) {
-          this.tagSuggestions.set(res.meta['suggestions'] as { category: string; priority: string; tags: string[]; confidence: number });
-        }
+    const payload = {
+      ...this.newTask,
+      tags: this.selectedTags().size > 0 ? Array.from(this.selectedTags()) : undefined,
+    };
+    this.tasksService.createTask(payload).subscribe({
+      next: () => {
         this.showCreateForm.set(false);
         this.newTask = { priority: 'MEDIUM' };
+        this.tagSuggestions.set(null);
+        this.selectedTags.set(new Set());
         this.loadTasks();
       },
+      error: () => {},
     });
   }
 
   applyCategory() {
     const s = this.tagSuggestions();
-    if (s) this.newTask = { ...this.newTask, ...({ category: s.category } as Record<string, unknown>) };
+    if (s) this.newTask = { ...this.newTask, category: s.category };
   }
 
   applyPriority() {
     const s = this.tagSuggestions();
     if (s) this.newTask = { ...this.newTask, priority: s.priority as TaskPriority };
+  }
+
+  applyEffort() {
+    const s = this.tagSuggestions();
+    if (s) this.newTask = { ...this.newTask, effortEstimate: s.effortEstimate };
+  }
+
+  toggleTag(tag: string) {
+    const current = new Set(this.selectedTags());
+    if (current.has(tag)) { current.delete(tag); } else { current.add(tag); }
+    this.selectedTags.set(current);
+  }
+
+  isTagSelected(tag: string) { return this.selectedTags().has(tag); }
+
+  applyAllSuggestions() {
+    const s = this.tagSuggestions();
+    if (!s) return;
+    this.newTask = { ...this.newTask, category: s.category, priority: s.priority as TaskPriority, effortEstimate: s.effortEstimate };
+    this.selectedTags.set(new Set(s.tags));
   }
 
   prevPage() {
@@ -322,6 +447,7 @@ export class TaskListComponent implements OnInit {
   }
 
   getStatusColor(status: TaskStatus) { return STATUS_COLORS[status]; }
+  getStatusBg(status: TaskStatus) { return STATUS_BG[status]; }
   getPriorityColor(priority: TaskPriority) { return PRIORITY_COLORS[priority]; }
   isOverdue(dueDate: string) { return new Date(dueDate) < new Date(); }
 }

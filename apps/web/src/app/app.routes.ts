@@ -1,5 +1,6 @@
 import { Route } from '@angular/router';
 import { authGuard } from './core/guards/auth.guard';
+import { adminGuard } from './core/guards/admin.guard';
 
 export const appRoutes: Route[] = [
   {
@@ -23,6 +24,12 @@ export const appRoutes: Route[] = [
     canActivate: [authGuard],
     loadChildren: () =>
       import('./features/tasks/tasks.routes').then(m => m.TASK_ROUTES),
+  },
+  {
+    path: 'admin',
+    canActivate: [authGuard, adminGuard],
+    loadComponent: () =>
+      import('./features/admin/admin-members.component').then(m => m.AdminMembersComponent),
   },
   {
     path: '**',

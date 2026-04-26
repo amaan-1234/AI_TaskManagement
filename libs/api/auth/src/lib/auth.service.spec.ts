@@ -1,9 +1,11 @@
 import { Test } from '@nestjs/testing';
+import { ExecutionContext, UnauthorizedException } from '@nestjs/common';
 import { AuthService } from './auth.service';
+import { RefreshTokenGuard } from './guards/refresh-token.guard';
 import { PrismaService } from '@org/shared/utils';
 import { JwtService } from '@nestjs/jwt';
 import { ConfigService } from '@nestjs/config';
-import { ConflictException, UnauthorizedException } from '@nestjs/common';
+import { ConflictException } from '@nestjs/common';
 import * as bcrypt from 'bcrypt';
 
 describe('AuthService', () => {
@@ -118,5 +120,90 @@ describe('AuthService', () => {
       expect(profile).not.toHaveProperty('passwordHash');
       expect(profile).toHaveProperty('email', 'a@b.com');
     });
+  });
+});
+
+// ── Refresh Token Security Tests (guard layer) ────────────────────────────────
+
+function makeCtx(body: Record<string, unknown>): ExecutionContext {
+  return {
+    switchToHttp: () => ({ getRequest: () => ({ body }) }),
+  } as unknown as ExecutionContext;
+}
+
+describe('RefreshTokenGuard — token reuse & expiry attacks', () => {
+  let guard: RefreshTokenGuard;
+  let prisma: jest.Mocked<any>;
+
+  beforeEach(async () => {
+    prisma = {
+      refreshToken: { findMany: jest.fn() },
+    };
+    const module = await Test.createTestingModule({
+      providers: [
+        RefreshTokenGuard,
+        { provide: PrismaService, useValue: prisma },
+      ],
+    }).compile();
+    guard = module.get(RefreshTokenGuard);
+  });
+
+  it('rejects when refreshToken or userId is missing', async () => {
+    await expect(guard.canActivate(makeCtx({ userId: 'u1' }))).rejects.toThrow(UnauthorizedException);
+    await expect(guard.canActivate(makeCtx({ refreshToken: 'tok' }))).rejects.toThrow(UnauthorizedException);
+  });
+
+  it('rejects a revoked token (revokedAt is set — excluded by DB query returning empty)', async () => {
+    // Guard queries WHERE revokedAt = null — revoked tokens are excluded; findMany returns []
+    prisma.refreshToken.findMany.mockResolvedValue([]);
+    await expect(
+      guard.canActivate(makeCtx({ userId: 'u1', refreshToken: 'revoked-raw' })),
+    ).rejects.toThrow(UnauthorizedException);
+    // Confirm the query enforces revokedAt: null so revoked tokens are never matched
+    expect(prisma.refreshToken.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({ where: expect.objectContaining({ revokedAt: null }) }),
+    );
+  });
+
+  it('rejects an expired token (expiresAt: {gt: now} — excluded by DB query returning empty)', async () => {
+    prisma.refreshToken.findMany.mockResolvedValue([]);
+    await expect(
+      guard.canActivate(makeCtx({ userId: 'u1', refreshToken: 'expired-raw' })),
+    ).rejects.toThrow(UnauthorizedException);
+    expect(prisma.refreshToken.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({ expiresAt: { gt: expect.any(Date) } }),
+      }),
+    );
+  });
+
+  it('rejects a tampered/wrong token hash', async () => {
+    const realHash = await bcrypt.hash('real-token', 10);
+    prisma.refreshToken.findMany.mockResolvedValue([{ id: 't1', tokenHash: realHash }]);
+    await expect(
+      guard.canActivate(makeCtx({ userId: 'u1', refreshToken: 'tampered-token' })),
+    ).rejects.toThrow(UnauthorizedException);
+  });
+
+  it('allows a valid token and attaches user to request', async () => {
+    const raw = 'valid-raw-token';
+    const hash = await bcrypt.hash(raw, 10);
+    prisma.refreshToken.findMany.mockResolvedValue([{ id: 't1', tokenHash: hash }]);
+    const ctx = makeCtx({ userId: 'u1', refreshToken: raw });
+    const result = await guard.canActivate(ctx);
+    expect(result).toBe(true);
+    expect(ctx.switchToHttp().getRequest().user).toEqual({
+      userId: 'u1',
+      rawToken: raw,
+      storedTokenId: 't1',
+    });
+  });
+
+  it('token reuse attack: second use returns empty set because token was deleted after first use', async () => {
+    // Simulates: attacker replays a token that was already rotated (deleted from DB)
+    prisma.refreshToken.findMany.mockResolvedValue([]); // already deleted/rotated
+    await expect(
+      guard.canActivate(makeCtx({ userId: 'u1', refreshToken: 'old-rotated-token' })),
+    ).rejects.toThrow(UnauthorizedException);
   });
 });

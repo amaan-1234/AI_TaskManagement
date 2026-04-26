@@ -18,13 +18,18 @@ export interface ChatSource {
   similarity: number;
 }
 
+const SESSION_STORAGE_KEY = 'chat_session_id';
+
 @Injectable({ providedIn: 'root' })
 export class ChatService {
   private readonly apiBase = environment.apiUrl;
 
   readonly messages = signal<ChatMessage[]>([]);
   readonly isStreaming = signal(false);
-  readonly sessionId = signal<string | undefined>(undefined);
+  readonly sessionId = signal<string | undefined>(
+    localStorage.getItem(SESSION_STORAGE_KEY) ?? undefined,
+  );
+  readonly pendingIntent = signal<{ intent: string; params: unknown } | undefined>(undefined);
 
   constructor(
     private readonly http: HttpClient,
@@ -48,7 +53,40 @@ export class ChatService {
     this.messages.update(msgs => [...msgs, assistantMsg]);
     this.isStreaming.set(true);
 
-    const token = this.auth.getAccessToken();
+    const authToken = this.auth.getAccessToken();
+
+    // If the user is confirming a pending intent, use the dedicated confirm
+    // endpoint so the backend can reliably execute the mutation.
+    const CONFIRM_RE = /^(yes|confirm|ok|sure|go ahead|do it|proceed)$/i;
+    const pending = this.pendingIntent();
+    if (pending && CONFIRM_RE.test(message.trim())) {
+      this.pendingIntent.set(undefined);
+      try {
+        const resp = await fetch(`${this.apiBase}/chat/confirm`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${authToken}` },
+          body: JSON.stringify({ intent: pending.intent, params: pending.params, sessionId: this.sessionId() }),
+        });
+        const json = await resp.json() as { data: { message: string } | null; error: string | null };
+        const content = resp.ok
+          ? (json.data?.message ?? 'Done.')
+          : (json.error ?? 'Action failed. Please try again.');
+        this.messages.update(msgs =>
+          msgs.map(m => m.id === assistantMsg.id ? { ...m, content, streaming: false } : m),
+        );
+      } catch {
+        this.messages.update(msgs =>
+          msgs.map(m => m.id === assistantMsg.id ? { ...m, content: 'Failed to execute action.', streaming: false } : m),
+        );
+      } finally {
+        this.isStreaming.set(false);
+      }
+      return;
+    }
+
+    // Clear any stale pending intent when the user sends a non-confirmation.
+    if (pending) this.pendingIntent.set(undefined);
+
     const body = JSON.stringify({ message, sessionId: this.sessionId() });
 
     try {
@@ -56,7 +94,7 @@ export class ChatService {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`,
+          Authorization: `Bearer ${authToken}`,
         },
         body,
       });
@@ -83,7 +121,11 @@ export class ChatService {
           try {
             const parsed = JSON.parse(data) as { type: string; data: unknown };
 
-            if (parsed.type === 'token') {
+            if (parsed.type === 'session') {
+              const sid = parsed.data as string;
+              this.sessionId.set(sid);
+              localStorage.setItem(SESSION_STORAGE_KEY, sid);
+            } else if (parsed.type === 'token') {
               this.messages.update(msgs =>
                 msgs.map(m =>
                   m.id === assistantMsg.id
@@ -101,6 +143,7 @@ export class ChatService {
               );
             } else if (parsed.type === 'intent') {
               const intentData = JSON.parse(parsed.data as string) as { intent: string; params: unknown };
+              this.pendingIntent.set(intentData);
               this.messages.update(msgs =>
                 msgs.map(m =>
                   m.id === assistantMsg.id
@@ -138,8 +181,33 @@ export class ChatService {
     }
   }
 
+  /** Loads the most-recent session from the server and hydrates local state. */
+  initialize(): void {
+    // The backend wraps responses as { data: T, error: null, meta?: Record<string,unknown> }
+    // so messages live at response.data, and sessionId lives at response.meta.sessionId.
+    this.http
+      .get<{ data: ChatMessage[]; error: string | null; meta?: Record<string, unknown> }>(
+        `${this.apiBase}/chat/history`,
+      )
+      .subscribe({
+        next: (response) => {
+          const sessionId = response.meta?.['sessionId'] as string | undefined;
+          if (sessionId) {
+            this.sessionId.set(sessionId);
+            localStorage.setItem(SESSION_STORAGE_KEY, sessionId);
+          }
+          if (response.data && response.data.length > 0) {
+            this.messages.set(
+              response.data.map(m => ({ ...m, id: m.id ?? crypto.randomUUID() })),
+            );
+          }
+        },
+        error: () => { /* Non-fatal: user just starts with a blank slate */ },
+      });
+  }
+
   loadHistory() {
-    return this.http.get<{ data: { messages: ChatMessage[]; meta: { sessionId: string } } }>(
+    return this.http.get<{ data: ChatMessage[]; error: string | null; meta?: Record<string, unknown> }>(
       `${this.apiBase}/chat/history`,
     );
   }

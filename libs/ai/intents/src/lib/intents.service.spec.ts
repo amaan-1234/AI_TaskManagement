@@ -17,6 +17,18 @@ jest.mock('openai', () => {
   };
 });
 
+function makeConfigService(featureEnabled = true) {
+  return {
+    get: jest.fn().mockImplementation((key: string, def?: string) => {
+      if (key === 'FEATURE_INTENT_DETECTION') return featureEnabled ? 'true' : 'false';
+      if (key === 'LLM_MODEL') return 'test-model';
+      if (key === 'LLM_BASE_URL') return 'http://localhost:11434/v1';
+      return def ?? 'test';
+    }),
+    getOrThrow: jest.fn().mockReturnValue('test-key'),
+  };
+}
+
 describe('IntentsService', () => {
   let service: IntentsService;
   let mockCreate: jest.Mock;
@@ -25,48 +37,47 @@ describe('IntentsService', () => {
     const module = await Test.createTestingModule({
       providers: [
         IntentsService,
-        {
-          provide: ConfigService,
-          useValue: {
-            get: jest.fn().mockReturnValue('test'),
-            getOrThrow: jest.fn().mockReturnValue('test-key'),
-          },
-        },
+        { provide: ConfigService, useValue: makeConfigService(true) },
         {
           provide: GuardrailsService,
           useValue: {
-            validateToolCallParams: jest.fn().mockImplementation((_schema: any, params: any) => params),
+            validateToolCallParams: jest.fn().mockImplementation((_schema: unknown, params: unknown) => params),
           },
         },
       ],
     }).compile();
 
     service = module.get(IntentsService);
-    mockCreate = (service as any).openai.chat.completions.create;
-  });
-
-  afterEach(() => {
-    delete process.env['FEATURE_INTENT_DETECTION'];
+    mockCreate = (service as unknown as { openai: { chat: { completions: { create: jest.Mock } } } }).openai.chat.completions.create;
   });
 
   it('should return QUERY when feature flag is off', async () => {
-    process.env['FEATURE_INTENT_DETECTION'] = 'false';
-    const result = await service.classify('create a task');
+    const module = await Test.createTestingModule({
+      providers: [
+        IntentsService,
+        { provide: ConfigService, useValue: makeConfigService(false) },
+        {
+          provide: GuardrailsService,
+          useValue: { validateToolCallParams: jest.fn() },
+        },
+      ],
+    }).compile();
+    const disabledService = module.get(IntentsService);
+    const result = await disabledService.classify('create a task');
     expect(result.intent).toBe(ChatIntent.QUERY);
     expect(result.requiresConfirmation).toBe(false);
   });
 
   it('should classify as QUERY when no tool call returned', async () => {
-    process.env['FEATURE_INTENT_DETECTION'] = 'true';
     mockCreate.mockResolvedValue({
       choices: [{ message: { content: 'Just a response', tool_calls: null } }],
     });
     const result = await service.classify('what tasks are overdue?');
     expect(result.intent).toBe(ChatIntent.QUERY);
+    expect(result.requiresConfirmation).toBe(false);
   });
 
-  it('should classify create_task and require confirmation', async () => {
-    process.env['FEATURE_INTENT_DETECTION'] = 'true';
+  it('should classify create_task without confirmation (immediate execution)', async () => {
     mockCreate.mockResolvedValue({
       choices: [{
         message: {
@@ -79,12 +90,33 @@ describe('IntentsService', () => {
     });
     const result = await service.classify('Create a task called New task');
     expect(result.intent).toBe(ChatIntent.CREATE_TASK);
-    expect(result.requiresConfirmation).toBe(true);
-    expect(result.confirmationMessage).toContain('New task');
+    expect(result.requiresConfirmation).toBe(false);
+    expect((result.params as { title: string }).title).toBe('New task');
   });
 
-  it('should classify update_task', async () => {
-    process.env['FEATURE_INTENT_DETECTION'] = 'true';
+  it('should classify create_task with full recurrence params including day and time', async () => {
+    mockCreate.mockResolvedValue({
+      choices: [{
+        message: {
+          tool_calls: [{
+            type: 'function',
+            function: {
+              name: 'create_task',
+              arguments: JSON.stringify({ title: 'Review PRs', recurrence: 'weekly', recurrenceDay: 4, recurrenceTime: '15:00', category: 'Work' }),
+            },
+          }],
+        },
+      }],
+    });
+    const result = await service.classify('Remind me to review PRs every Friday at 3pm');
+    expect(result.intent).toBe(ChatIntent.CREATE_TASK);
+    expect(result.requiresConfirmation).toBe(false);
+    expect((result.params as { recurrence: string }).recurrence).toBe('weekly');
+    expect((result.params as { recurrenceDay: number }).recurrenceDay).toBe(4);
+    expect((result.params as { recurrenceTime: string }).recurrenceTime).toBe('15:00');
+  });
+
+  it('should classify update_task with confirmation', async () => {
     mockCreate.mockResolvedValue({
       choices: [{
         message: {
@@ -98,10 +130,10 @@ describe('IntentsService', () => {
     const result = await service.classify('update task 550e8400-e29b-41d4-a716-446655440000');
     expect(result.intent).toBe(ChatIntent.UPDATE_TASK);
     expect(result.requiresConfirmation).toBe(true);
+    expect(result.confirmationMessage).toContain('550e8400-e29b-41d4-a716-446655440000');
   });
 
-  it('should classify delete_task', async () => {
-    process.env['FEATURE_INTENT_DETECTION'] = 'true';
+  it('should classify delete_task with confirmation and warning', async () => {
     mockCreate.mockResolvedValue({
       choices: [{
         message: {
@@ -115,12 +147,46 @@ describe('IntentsService', () => {
     const result = await service.classify('delete task 550e8400-e29b-41d4-a716-446655440000');
     expect(result.intent).toBe(ChatIntent.DELETE_TASK);
     expect(result.requiresConfirmation).toBe(true);
+    expect(result.confirmationMessage).toContain('cannot be undone');
   });
 
-  it('should fall back to QUERY on error', async () => {
-    process.env['FEATURE_INTENT_DETECTION'] = 'true';
-    mockCreate.mockRejectedValue(new Error('API error'));
-    const result = await service.classify('test');
+  it('should classify status_report without confirmation', async () => {
+    mockCreate.mockResolvedValue({
+      choices: [{
+        message: {
+          tool_calls: [{
+            type: 'function',
+            function: { name: 'status_report', arguments: '{}' },
+          }],
+        },
+      }],
+    });
+    const result = await service.classify('give me a standup report');
+    expect(result.intent).toBe(ChatIntent.STATUS_REPORT);
+    expect(result.requiresConfirmation).toBe(false);
+  });
+
+  it('should classify query_tasks with filter params', async () => {
+    mockCreate.mockResolvedValue({
+      choices: [{
+        message: {
+          tool_calls: [{
+            type: 'function',
+            function: { name: 'query_tasks', arguments: JSON.stringify({ status: 'BLOCKED', priority: 'HIGH' }) },
+          }],
+        },
+      }],
+    });
+    const result = await service.classify('show me all blocked high priority tasks');
     expect(result.intent).toBe(ChatIntent.QUERY);
+    expect(result.requiresConfirmation).toBe(false);
+    expect((result.params as { status: string }).status).toBe('BLOCKED');
+  });
+
+  it('should return UNKNOWN on LLM error', async () => {
+    mockCreate.mockRejectedValue(new Error('API error'));
+    const result = await service.classify('test message');
+    expect(result.intent).toBe(ChatIntent.UNKNOWN);
+    expect(result.requiresConfirmation).toBe(false);
   });
 });

@@ -3,13 +3,14 @@ import {
   Post,
   Body,
   Get,
+  Query,
   UseGuards,
   HttpCode,
   HttpStatus,
 } from '@nestjs/common';
 import { ApiTags, ApiOperation, ApiBearerAuth } from '@nestjs/swagger';
 import { AuthService } from './auth.service';
-import { RegisterDto, LoginDto, RefreshDto, LogoutDto } from './dto/auth.dto';
+import { RegisterDto, LoginDto, RefreshDto, LogoutDto, AcceptInviteDto } from './dto/auth.dto';
 import { Public } from './decorators/public.decorator';
 import { CurrentUser } from './decorators/current-user.decorator';
 import { RefreshTokenGuard } from './guards/refresh-token.guard';
@@ -63,5 +64,21 @@ export class AuthController {
   async profile(@CurrentUser() user: AuthUser) {
     const profile = await this.authService.getProfile(user.id);
     return ok(profile);
+  }
+
+  @Public()
+  @Get('invite-info')
+  @ApiOperation({ summary: 'Get invite details (org name + role) — no auth required' })
+  async inviteInfo(@Query('token') token: string) {
+    const info = await this.authService.getInviteInfo(token);
+    return ok(info);
+  }
+
+  @Public()
+  @Post('accept-invite')
+  @ApiOperation({ summary: 'Accept an invitation and create account in existing org' })
+  async acceptInvite(@Body() dto: AcceptInviteDto) {
+    const tokens = await this.authService.acceptInvite(dto.token, dto.name, dto.password);
+    return ok(tokens);
   }
 }

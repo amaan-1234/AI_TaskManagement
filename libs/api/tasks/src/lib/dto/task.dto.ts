@@ -63,6 +63,23 @@ export class CreateTaskDto {
   @IsString()
   @IsOptional()
   effortEstimate?: string;
+
+  @ApiPropertyOptional({ example: 'weekly', enum: ['none', 'daily', 'weekly', 'monthly'] })
+  @IsString()
+  @IsOptional()
+  recurrence?: string;
+
+  @ApiPropertyOptional({ example: 4, description: '0-6 for weekly (Mon=0), 1-31 for monthly' })
+  @IsInt()
+  @Min(0)
+  @Max(31)
+  @IsOptional()
+  recurrenceDay?: number;
+
+  @ApiPropertyOptional({ example: '15:00', description: 'HH:MM format' })
+  @IsString()
+  @IsOptional()
+  recurrenceTime?: string;
 }
 
 export class UpdateTaskDto extends PartialType(CreateTaskDto) {}
@@ -116,6 +133,22 @@ export class TaskFilterDto {
 }
 
 export class AcceptTagSuggestionsDto {
+  @ApiPropertyOptional({ description: 'Category the model suggested' })
+  @IsString()
+  @IsOptional()
+  suggestedCategory?: string;
+
+  @ApiPropertyOptional({ description: 'Priority the model suggested' })
+  @IsString()
+  @IsOptional()
+  suggestedPriority?: string;
+
+  @ApiPropertyOptional({ type: [String], description: 'Tags the model suggested' })
+  @IsArray()
+  @IsString({ each: true })
+  @IsOptional()
+  suggestedTags?: string[];
+
   @ApiPropertyOptional()
   @IsString()
   @IsOptional()

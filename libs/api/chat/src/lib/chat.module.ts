@@ -3,10 +3,11 @@ import { ChatController } from './chat.controller';
 import { ChatService } from './chat.service';
 import { RagModule } from '@org/ai/rag';
 import { IntentsModule } from '@org/ai/intents';
+import { InsightsModule } from '@org/ai/insights';
 import { TasksModule } from '@org/api/tasks';
 
 @Module({
-  imports: [RagModule, IntentsModule, TasksModule],
+  imports: [RagModule, IntentsModule, InsightsModule, TasksModule],
   controllers: [ChatController],
   providers: [ChatService],
 })

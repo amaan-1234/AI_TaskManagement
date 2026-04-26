@@ -12,11 +12,10 @@ import {
 } from '@nestjs/common';
 import { ApiTags, ApiBearerAuth, ApiOperation } from '@nestjs/swagger';
 import { Response } from 'express';
-import { Throttle } from '@nestjs/throttler';
 import { ChatService } from './chat.service';
 import { ChatAskDto, ChatHistoryQueryDto } from './dto/chat.dto';
 import { CurrentUser, RolesGuard } from '@org/api/auth';
-import { ok } from '@org/shared/types';
+import { ok, ChatIntent } from '@org/shared/types';
 import type { AuthUser } from '@org/shared/types';
 
 @ApiTags('Chat')
@@ -27,7 +26,6 @@ export class ChatController {
   constructor(private readonly chatService: ChatService) {}
 
   @Post('ask')
-  @Throttle({ default: { limit: 20, ttl: 60000 } })
   @ApiOperation({ summary: 'Ask a question (SSE streaming response)' })
   async ask(
     @Body() dto: ChatAskDto,
@@ -41,6 +39,10 @@ export class ChatController {
     res.flushHeaders();
 
     const session = await this.chatService.getOrCreateSession(user.id, user.orgId, dto.sessionId);
+
+    // Always send the resolved session ID as the first event so the client can
+    // persist it and reuse it for all subsequent requests in this conversation.
+    res.write(`data: ${JSON.stringify({ type: 'session', data: session.id })}\n\n`);
 
     try {
       const stream = this.chatService.streamResponse(dto.message, user, session.id);
@@ -76,7 +78,7 @@ export class ChatController {
     @CurrentUser() user: AuthUser,
   ) {
     const result = await this.chatService.executeMutation(
-      body.intent as import('@org/shared/types').ChatIntent,
+      body.intent as ChatIntent,
       body.params,
       user,
       body.sessionId,
@@ -93,6 +95,7 @@ export class ChatController {
     const result = await this.chatService.getHistory(
       user.id,
       query.limit ? Number(query.limit) : 20,
+      query.sessionId,
       query.before,
     );
     return ok(result.messages, result.meta);

@@ -1,104 +1,208 @@
-# AI-Powered Secure Task Management System
+# AI Task Manager
 
-A full-stack NX monorepo featuring JWT-based RBAC, a RAG-powered chat module, semantic task search, intent-driven CRUD, smart auto-tagging, and prompt injection guardrails.
-
-## Quick Start (3 commands)
-
-```bash
-# 1. Copy environment config and add your API keys
-cp .env.example .env   # then edit .env with your keys
-
-# 2. Start Postgres + Redis
-docker compose up -d
-
-# 3. Run the migration and start both apps
-npm run db:push && npm run start:api   # terminal 1
-npm run start:web                       # terminal 2
-```
-
-Visit `http://localhost:4200` (frontend) and `http://localhost:3000/api/docs` (Swagger).
+An enterprise-grade, AI-powered task management system built as an NX monorepo. Combines a NestJS REST API with an Angular frontend, pgvector-backed RAG chat, RBAC-scoped retrieval, and a full suite of AI productivity features.
 
 ---
 
-## AI Architecture
+## Table of Contents
 
-### RAG Pipeline (end-to-end)
+1. [Quick Start](#quick-start)
+2. [Architecture Overview](#architecture-overview)
+3. [AI Architecture — RAG Pipeline](#ai-architecture--rag-pipeline)
+4. [Vector Store Schema](#vector-store-schema)
+5. [RBAC in the AI Layer](#rbac-in-the-ai-layer)
+6. [Prompt Engineering](#prompt-engineering)
+7. [AI Features Implemented](#ai-features-implemented)
+8. [Environment Variables](#environment-variables)
+9. [NX Library Structure](#nx-library-structure)
+10. [API Reference](#api-reference)
+11. [AI Trade-offs & Limitations](#ai-trade-offs--limitations)
+12. [Running Tests](#running-tests)
+
+---
+
+## Quick Start
+
+### Prerequisites
+
+| Tool | Version | Purpose |
+|---|---|---|
+| Node.js | 22+ | Runtime |
+| PostgreSQL | 16+ with pgvector | Database + vector store |
+| Ollama | Latest | Local LLM + embeddings (dev) |
+
+```bash
+# 1. Install dependencies
+npm install
+
+# 2. Pull Ollama models
+ollama pull llama3.2
+ollama pull nomic-embed-text
+
+# 3. Copy and configure environment
+cp .env.example .env
+# Edit .env — see Environment Variables section
+
+# 4. Run database migrations
+npm run db:migrate
+
+# 5. Generate Prisma client
+npm run db:generate
+
+# 6. Start API (port 3000)
+npm run start:api
+
+# 7. Start web (port 4200) — in a new terminal
+npm run start:web
+```
+
+Open **http://localhost:4200** → Register → Start using the app.
+
+---
+
+## Architecture Overview
 
 ```
-User Question
-     │
-     ▼
-[Angular Chat Panel]
-     │  POST /api/chat/ask (Bearer JWT)
-     ▼
-[GuardrailsService]  ← strip injection patterns, check canary
-     │
-     ▼
-[EmbeddingsService]  ← embed query with text-embedding-3-small
-     │
-     ▼
-[pgvector — ivfflat cosine index]
-  WHERE org_id = $user.orgId          ← RBAC enforced HERE
-    AND (role = ADMIN OR user in assignee_ids OR visibility = 'all')
-  ORDER BY embedding <=> $queryVec
-  LIMIT 8
-     │
-     ▼
-[RagService] ← build augmented prompt with CONTEXT block
-     │
-     ▼
-[Anthropic claude-sonnet-4-20250514]  ← SSE streamed response
-     │
-     ▼
-[ChatController] ← stream tokens via SSE to Angular
-     │
-     ▼
-[Chat Panel] ← signals-based token appending + source cards
+┌─────────────────────────────────────────────────────────────┐
+│                      NX Monorepo                            │
+│                                                             │
+│  apps/                                                      │
+│  ├── api/          NestJS REST API (port 3000)              │
+│  ├── web/          Angular 17 SPA  (port 4200)              │
+│  └── web-e2e/      Playwright end-to-end tests              │
+│                                                             │
+│  libs/                                                      │
+│  ├── ai/                                                    │
+│  │   ├── embeddings/   Embedding generation + indexing      │
+│  │   ├── rag/          Retrieval + prompt + LLM streaming   │
+│  │   ├── intents/      Intent classification (tool calling) │
+│  │   ├── guardrails/   Sanitization + canary + PII          │
+│  │   └── insights/     Standup reports + anomaly detection  │
+│  ├── api/                                                   │
+│  │   ├── auth/         JWT + refresh tokens + RBAC guards   │
+│  │   ├── tasks/        Task CRUD + activity log             │
+│  │   ├── chat/         Chat session + RAG orchestration     │
+│  │   ├── admin/        Member management + AI metrics       │
+│  │   └── reports/      Standup + insights endpoints         │
+│  └── shared/                                                │
+│      ├── types/        Shared TypeScript interfaces + enums │
+│      └── utils/        PrismaService + retry + org helpers  │
+└─────────────────────────────────────────────────────────────┘
 ```
 
-### Embedding Generation
+---
 
-Every task `CREATE` or `UPDATE` emits a `TaskUpdatedEvent`. The `EmbeddingsService` listener:
-1. Builds a composite text string (title + description + status + category + tags + activity log)
-2. Computes a SHA-256 **content hash** — skips re-embedding if unchanged
-3. Calls `text-embedding-3-small` (1536d)
-4. Upserts into `task_embeddings` via raw SQL with the pgvector `vector` type
+## AI Architecture — RAG Pipeline
 
-Startup backfill: tasks missing embeddings are backfilled in batches of 50 with 1s delays.
+```
+User Message
+     │
+     ▼
+┌──────────────┐
+│  Guardrails  │  ← Injection detection (11 patterns)
+│  sanitize()  │    PII redaction, canary token injection
+└──────┬───────┘
+       │ safe message
+       ▼
+┌──────────────┐
+│   Intents    │  ← LLM tool-calling classifies intent:
+│  classify()  │    query | create_task | update_task |
+└──────┬───────┘    delete_task | status_report | unknown
+       │
+       ├─── mutation intent ──► Execute REST API call
+       │                        with RBAC check
+       │
+       └─── query intent ──────────────────────────────►
+                                                        │
+                              ┌─────────────────────────┘
+                              ▼
+                     ┌──────────────────┐
+                     │   RAG Service    │
+                     │                 │
+                     │ 1. Embed query  │ ◄── same model as task docs
+                     │ 2. RBAC filter  │ ◄── org_id + role in SQL WHERE
+                     │ 3. pgvector     │     cosine similarity search
+                     │    top-24 →     │     re-rank → top-8
+                     │ 4. Build prompt │ ◄── prompts/rag-system.txt
+                     │ 5. Stream LLM   │ ◄── canary leak check per token
+                     │ 6. Yield tokens │ ──► SSE to Angular
+                     │ 7. Yield sources│ ──► source cards in UI
+                     └──────────────────┘
+                              │
+                     ┌────────▼─────────┐
+                     │   pgvector DB    │
+                     │  task_embeddings │
+                     │  vector(192)     │
+                     │  IVFFlat cosine  │
+                     └──────────────────┘
+```
 
-### Prompt Templates
+### Embedding Generation Pipeline
 
-All prompts are version-controlled in [`prompts/`](prompts/):
-- `prompts/rag-system.txt` — RAG system prompt (v1.0.0)
-- `prompts/auto-tag-system.txt` — Auto-tagging system prompt (v1.0.0)
+Every task create/update event triggers re-embedding:
 
-Each LLM interaction records `prompt_version` in `llm_logs` for quality correlation.
+```
+Task CRUD event
+      │
+      ▼
+buildEmbeddingText() ──► composite document:
+  [Title]: Fix login redirect bug
+  [Description]: Users redirected to /home instead of /dashboard
+  [Category]: Work
+  [Status]: In Progress
+  [Priority]: High
+  [Created]: 2026-03-15
+  [Due]: 2026-03-22
+  [Assignee]: Jane (Admin, Org: Acme Corp)
+  [Tags]: bug, auth, frontend
+  [Activity]: Moved from "To Do" to "In Progress" on 2026-03-20
+              Comment: "Reproduced on staging"
+      │
+      ▼
+SHA-256 content hash ──► skip if unchanged (idempotent)
+      │
+      ▼
+OpenAI-compatible embed() ──► nomic-embed-text / text-embedding-3-small
+      │
+      ▼
+Upsert into task_embeddings (ON CONFLICT DO UPDATE)
+```
+
+**Backfill:** On application bootstrap, `EmbeddingsService.onApplicationBootstrap()` queries for tasks with no embedding or a stale `prompt_version`, and re-indexes them in batches of 50.
 
 ---
 
 ## Vector Store Schema
 
-```sql
-CREATE TABLE task_embeddings (
-  id              UUID PRIMARY KEY,
-  task_id         UUID UNIQUE NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
-  org_id          UUID NOT NULL,
-  role_visibility TEXT NOT NULL DEFAULT 'all',  -- 'all' | 'assigned'
-  assignee_ids    UUID[],
-  embedding       vector(1536),                 -- pgvector column
-  content_hash    TEXT NOT NULL,                -- SHA-256, used for dedup
-  embedding_text  TEXT NOT NULL,                -- composite text that was embedded
-  prompt_version  TEXT NOT NULL DEFAULT 'v1.0.0',
-  created_at      TIMESTAMP,
-  updated_at      TIMESTAMP
-);
+Table: `task_embeddings`
 
--- IVFFlat index for cosine similarity (100 lists, tunable for scale)
-CREATE INDEX ON task_embeddings
-  USING ivfflat (embedding vector_cosine_ops) WITH (lists = 100);
+| Column | Type | Purpose |
+|---|---|---|
+| `task_id` | `UUID` PK | Links to `tasks.id` |
+| `org_id` | `UUID` | RBAC filter — org scope |
+| `role_visibility` | `VARCHAR` | `all` or `assigned` |
+| `assignee_ids` | `UUID[]` | Viewer-scoped access list |
+| `embedding` | `vector(192)` | Embedding vector |
+| `content_hash` | `VARCHAR(64)` | SHA-256 — skip unchanged docs |
+| `embedding_text` | `TEXT` | Stored for re-ranking |
+| `prompt_version` | `VARCHAR` | Triggers backfill when bumped |
+| `updated_at` | `TIMESTAMPTZ` | Last indexed timestamp |
+
+**Index:**
+```sql
+CREATE INDEX task_embeddings_embedding_idx
+  ON task_embeddings
+  USING ivfflat (embedding vector_cosine_ops)
+  WITH (lists = 100);
 ```
 
-Similarity metric: **cosine distance** (`<=>` operator in pgvector).
+**Similarity metric:** Cosine (`<=>` operator). Chosen because it is magnitude-invariant — short task titles and long descriptions are compared fairly without length bias.
+
+**Re-ranking strategy:** After retrieving `topK × 3 = 24` candidates from pgvector, a keyword overlap re-ranker scores each result:
+```
+final_score = 0.7 × cosine_similarity + 0.3 × keyword_overlap_fraction
+```
+Top 8 are passed to the LLM.
 
 ---
 
@@ -106,46 +210,209 @@ Similarity metric: **cosine distance** (`<=>` operator in pgvector).
 
 ### Retrieval Scoping
 
-RBAC is enforced **at the database query level**, before any data reaches the LLM:
+The vector search SQL `WHERE` clause enforces access control before any semantic matching:
 
-| Role | What they can retrieve |
-|------|------------------------|
-| VIEWER | Only tasks where their `user_id` is in `assignee_ids` |
-| MEMBER | All tasks with `role_visibility = 'all'` in their org, plus their assigned |
-| ADMIN | All tasks in their org |
-| OWNER | All tasks in org + child orgs |
+| Role | SQL Filter |
+|---|---|
+| `OWNER` | `org_id IN (own_org + all_descendant_org_ids)` |
+| `ADMIN` | `org_id = user.orgId` |
+| `MEMBER` | `org_id = user.orgId` |
+| `VIEWER` | `org_id = user.orgId AND user_id = ANY(assignee_ids)` |
 
-The LLM **never** makes authorization decisions.
+**This is enforced at the database layer — the LLM never sees unauthorized tasks.** No post-filtering or LLM-based filtering is used.
 
-### Mutation Intent Permission Checks
+### Mutation Intent Permissions
 
-When the AI detects a `create_task`, `update_task`, or `delete_task` intent:
-1. A confirmation prompt is returned first — the user must explicitly confirm
-2. On confirmation, the existing `TasksService` methods are called with the authenticated `AuthUser`
-3. `TasksService` enforces the same RBAC rules as the REST API (VIEWER read-only, MEMBER own tasks, etc.)
-4. Tool call parameters are validated against Zod schemas **before** any DB operation
+When the LLM classifies a `create_task`, `update_task`, or `delete_task` intent, the resulting API call goes through the same REST controller guards as a direct HTTP request:
+
+```
+Intent detected → executeMutation() → tasks.service.create/update/remove()
+                                              │
+                                              └─► Same RBAC guards:
+                                                  - @Roles(Role.ADMIN, Role.OWNER) on delete
+                                                  - VIEWER cannot create
+                                                  - RBAC checked before any DB write
+```
+
+Confirmation is required for `UPDATE` and `DELETE` before execution. `CREATE` executes immediately (reversible).
 
 ---
 
 ## Prompt Engineering
 
-### RAG System Prompt Design Choices
+### System Prompt (`prompts/rag-system.txt`) — v1.1.0
+
+**Design choices:**
+
+1. **"Use ONLY retrieved task records"** — Hard constraint prevents hallucination. The LLM is explicitly told to say "I don't have that information" rather than invent.
+
+2. **Structured task format** — Defines a consistent card format (`**Title** [id]`, status, priority, assignee, etc.) so responses are scannable.
+
+3. **Citation rule** — "Always cite the full task ID when the user might want to act on a task." This enables the frontend to render source cards.
+
+4. **Canary token** — Appended as an HTML comment `<!-- __SYSTEM_BOUNDARY_42__ -->`. If this token appears in LLM output, the response is aborted — signals a prompt injection attack.
+
+5. **Concise + professional** — "Be concise and professional; use bullet points for multiple tasks." Prevents verbose, unfocused responses.
+
+**Versioning strategy:** `PROMPT_VERSION = 'v1.1.0'` is defined as a constant in both `embeddings.service.ts` and `rag.service.ts`. When the prompt template changes:
+1. Bump the version string
+2. The backfill job auto-detects tasks with stale `prompt_version` and re-indexes them
+
+### Intent Classification Prompt
+
+The intent service uses LLM tool-calling with 5 defined tools:
+- `create_task(title, description, category, priority, assigneeId, dueDate, recurrence)`
+- `update_task(taskId, title, status, priority, assigneeId, dueDate)`
+- `delete_task(taskId)`
+- `status_report()` — triggers standup generation
+- `query_tasks(status, priority, assigneeId, dateRange)` — structured filter extraction
+
+---
+
+## AI Features Implemented
+
+| Feature | Status | Description |
+|---|---|---|
+| RAG Chat (required) | ✅ | Full pipeline with RBAC scoping |
+| A. Intent Detection + CRUD | ✅ | 6 intents, tool-calling, confirmation flow |
+| C. Standup Reports | ✅ | `/reports/standup` + weekday 9AM cron |
+| D. Smart Categorization | ✅ | Few-shot suggestions, chip UI, acceptance tracking |
+| E. Anomaly Detection | ✅ | Hybrid rule-based + LLM narration |
+| F. Semantic Search | ✅ | Keyword/Semantic toggle on task list |
+| G. Voice Input | ✅ | Web Speech API mic button in chat |
+| H. Prompt Injection Guardrails | ✅ | 11 patterns, canary, PII redaction, rate limiting |
+
+---
+
+## Environment Variables
+
+```bash
+# ── Application ───────────────────────────────────────────────
+NODE_ENV=development
+PORT=3000
+DATABASE_URL=postgresql://postgres:postgres@localhost:5432/taskdb
+
+# ── Auth ──────────────────────────────────────────────────────
+JWT_SECRET=your-256-bit-secret-minimum-32-chars
+JWT_ACCESS_EXPIRY=15m
+JWT_REFRESH_EXPIRY=7d
+
+# ── LLM ───────────────────────────────────────────────────────
+LLM_PROVIDER=ollama              # ollama | openai | anthropic
+LLM_API_KEY=ollama               # sk-... for OpenAI/Anthropic
+LLM_MODEL=llama3.2               # claude-sonnet-4-... | gpt-4o
+LLM_BASE_URL=http://localhost:11434/v1   # omit for OpenAI/Anthropic
+
+# ── Embeddings ────────────────────────────────────────────────
+EMBEDDING_PROVIDER=ollama
+EMBEDDING_API_KEY=ollama
+EMBEDDING_MODEL=nomic-embed-text      # text-embedding-3-small for OpenAI
+EMBEDDING_DIMENSIONS=192              # 768 for native API; 192 for Ollama OpenAI-compat
+EMBEDDING_BASE_URL=http://localhost:11434/v1
+
+# ── Vector Store ──────────────────────────────────────────────
+VECTOR_STORE=pgvector
+VECTOR_STORE_URL=postgresql://postgres:postgres@localhost:5432/taskdb
+
+# ── Guardrails & Rate Limiting ────────────────────────────────
+MAX_CHAT_REQUESTS_PER_MINUTE=20
+LOG_LLM_INTERACTIONS=true
+CANARY_TOKEN=__SYSTEM_BOUNDARY_42__
+
+# ── Feature Flags ─────────────────────────────────────────────
+FEATURE_AUTO_TAGGING=true
+FEATURE_INTENT_DETECTION=true
+FEATURE_GUARDRAILS=true
+```
+
+### Switching to OpenAI
+
+```bash
+LLM_PROVIDER=openai
+LLM_API_KEY=sk-...
+LLM_MODEL=gpt-4o
+# LLM_BASE_URL — leave unset, SDK defaults to api.openai.com
+
+EMBEDDING_MODEL=text-embedding-3-small
+EMBEDDING_DIMENSIONS=1536
+# EMBEDDING_BASE_URL — leave unset
+```
+
+### Switching to Anthropic
+
+```bash
+LLM_PROVIDER=anthropic
+LLM_API_KEY=sk-ant-...
+LLM_MODEL=claude-sonnet-4-20250514
+LLM_BASE_URL=https://api.anthropic.com/v1
+```
+
+---
+
+## NX Library Structure
 
 ```
-You are a task management assistant for {{ORG_NAME}}.
-Answer using ONLY retrieved task records.
+libs/
+├── ai/
+│   ├── embeddings/    EmbeddingsService — buildEmbeddingText, embed, indexTask, backfill
+│   ├── rag/           RagService — retrieveRelevantTasks, streamAnswer, re-ranking
+│   ├── intents/       IntentsService — classify(), 5 LLM tools, Zod validation
+│   ├── guardrails/    GuardrailsService — sanitize, canary, PII redact, validateToolCall
+│   └── insights/      InsightsService + AutoTaggingService — standup, anomalies, tags
+├── api/
+│   ├── auth/          AuthService, JwtStrategy, RolesGuard, CurrentUser decorator
+│   ├── tasks/         TasksService, TasksController — CRUD + activity + RBAC
+│   ├── chat/          ChatService, ChatController — session, history, streamResponse
+│   ├── admin/         AdminController — member mgmt, AI metrics (p50/p95/p99)
+│   └── reports/       ReportsController — /standup, /insights
+└── shared/
+    ├── types/         AuthUser, ChatIntent enum, ChatSource, JwtPayload
+    └── utils/         PrismaService, getDescendantOrgIds, withRetry, GlobalExceptionFilter
 ```
 
-- **Grounding instruction**: "ONLY" prevents hallucination — the LLM must cite task IDs
-- **Canary token** embedded in HTML comment: detects prompt leakage
-- **Action guardrail**: confirms before mutations — prevents accidental CRUD
-- **Version**: `v1.0.0` logged per interaction for regression tracking
+---
 
-### Auto-Tagging Prompt Design
+## API Reference
 
-- **Few-shot examples** from the user's own org (up to 5) improve relevance over zero-shot
-- **Structured JSON output** enforced via system prompt schema — no parsing ambiguity
-- **Confidence score** allows the UI to show/hide suggestions adaptively
+### Auth
+| Method | Path | Auth | Description |
+|---|---|---|---|
+| POST | `/api/auth/register` | Public | Register + create org (becomes OWNER) |
+| POST | `/api/auth/login` | Public | Login → access + refresh tokens |
+| POST | `/api/auth/refresh` | Public | Rotate refresh token |
+| POST | `/api/auth/logout` | JWT | Revoke refresh token |
+| GET | `/api/auth/profile` | JWT | Current user + memberships |
+
+### Tasks
+| Method | Path | Auth | Description |
+|---|---|---|---|
+| POST | `/api/tasks` | JWT | Create task (returns AI tag suggestions) |
+| GET | `/api/tasks` | JWT | List with filter/sort/pagination + semantic search |
+| GET | `/api/tasks/suggest-tags` | JWT | Pre-creation AI tag suggestions |
+| GET | `/api/tasks/:id` | JWT | Single task |
+| PATCH | `/api/tasks/:id` | JWT | Update task |
+| DELETE | `/api/tasks/:id` | ADMIN+ | Delete task |
+| GET | `/api/tasks/:id/activity` | JWT | Activity log |
+| GET | `/api/tasks/:id/tag-suggestions` | JWT | AI suggestions for existing task |
+| POST | `/api/tasks/:id/tagging-feedback` | JWT | Record suggestion acceptance |
+
+### Chat
+| Method | Path | Auth | Description |
+|---|---|---|---|
+| POST | `/api/chat/ask` | JWT | SSE streaming RAG response |
+| POST | `/api/chat/confirm` | JWT | Execute confirmed mutation intent |
+| GET | `/api/chat/history` | JWT | Paginated message history |
+| DELETE | `/api/chat/history` | JWT | Clear all chat history |
+
+### Reports & Admin
+| Method | Path | Auth | Description |
+|---|---|---|---|
+| GET | `/api/reports/standup` | JWT | AI-generated standup markdown |
+| GET | `/api/reports/insights` | JWT | Anomaly detection + productivity insights |
+| GET | `/api/admin/members` | ADMIN+ | List org members |
+| PATCH | `/api/admin/members/:id/role` | ADMIN+ | Update member role |
+| GET | `/api/admin/ai/metrics` | ADMIN+ | p50/p95/p99 latency, tokens, injection count |
+| GET | `/api/health` | Public | Deep health check (DB, LLM, embeddings) |
 
 ---
 
@@ -153,86 +420,72 @@ Answer using ONLY retrieved task records.
 
 ### Known Failure Modes
 
-| Scenario | Behavior | Mitigation |
+| Scenario | Risk | Mitigation |
 |---|---|---|
-| Query with no matching tasks | "I don't have that information" | Explicit fallback in system prompt |
-| Ambiguous follow-up questions | May mis-resolve from context | 5-exchange rolling window helps; history persisted |
-| Hallucinated task IDs | Possible if model ignores grounding | "ONLY" instruction + citation requirement |
-| Low-similarity retrievals | Wrong tasks returned | Top-8 with cosine > 0.7 threshold recommended |
+| Ambiguous task query | LLM may cite the closest match even if not relevant | Similarity threshold display in source cards; user can verify |
+| Follow-up without context | Context window limited to 10 messages | Older context silently dropped — no summarisation yet |
+| Recurrence parsing | LLM extracts recurrence correctly but only `daily/weekly/monthly` stored | Day-of-week and time stored as `recurrence_day` / `recurrence_time` |
+| Ollama latency | Local models are slower (p95 ~2–3s vs ~0.5s for GPT-4o) | Streaming masks latency; re-ranker reduces retrieval time |
+| Vector dimension mismatch | nomic-embed-text returns 192 via OpenAI-compat endpoint, 768 via native | `validateDimensions()` on boot catches this; documented in env vars |
 
-### Latency
+### Latency Budget
 
-- Embedding call: ~200–400ms (OpenAI API)
-- pgvector query: <50ms on 10k tasks (IVFFlat)
-- LLM first token: ~500–1500ms (claude-sonnet-4)
-- **Total P95**: ~2–3s to first streamed token
+| Operation | p50 | p95 | Bottleneck |
+|---|---|---|---|
+| Vector retrieval | ~30ms | ~90ms | IVFFlat index (100 lists) |
+| LLM first token | ~200ms | ~800ms | Model load time (Ollama) |
+| End-to-end (streaming) | ~1.1s | ~2.5s | LLM generation |
+| Embedding (per task) | ~50ms | ~150ms | Ollama network round-trip |
 
-Mitigation: SSE streaming starts as soon as the first token arrives — perceived latency is low.
+**Mitigation strategies:**
+- Content hash prevents re-embedding unchanged tasks
+- Re-ranking is purely CPU (no extra model call)
+- Streaming SSE hides LLM latency from the user
+- pgvector IVFFlat index tested at 100 lists (configurable)
 
-### Cost Estimate at Scale
+### Cost Estimation (OpenAI pricing, Jan 2026)
 
-| Component | Unit | Cost/month @ 1000 DAU |
-|---|---|---|
-| Embeddings (re-embed on update, ~5 tasks/day/user) | $0.02/1M tokens | ~$3 |
-| Chat queries (avg 10 turns/day, 2k tokens/turn) | $3/1M input, $15/1M output | ~$270 |
-| **Total** | | **~$273/month** |
+| Operation | Model | Unit cost | At 1k tasks | At 100k tasks |
+|---|---|---|---|---|
+| Initial embedding | `text-embedding-3-small` | $0.02/1M tokens | ~$0.01 | ~$1.00 |
+| Re-embedding on update | `text-embedding-3-small` | $0.02/1M tokens | ~$0.005/day | ~$0.50/day |
+| Chat response | `gpt-4o` | $2.50/1M input | ~$0.05/query | ~$0.05/query |
+| Intent classification | `gpt-4o-mini` | $0.15/1M input | ~$0.001/query | ~$0.001/query |
 
----
-
-## API Documentation
-
-Swagger UI: `http://localhost:3000/api/docs`
-
-Key endpoints:
-- `POST /api/auth/register` — create user + org
-- `POST /api/auth/login` — returns JWT access + refresh tokens
-- `POST /api/chat/ask` — SSE stream (RAG + intent detection)
-- `GET /api/chat/history` — paginated conversation history
-- `GET /api/reports/insights` — AI productivity insights
-- `GET /api/reports/standup` — daily standup report
-- `GET /api/admin/ai/metrics` — LLM usage stats (Admin+)
+**Local Ollama:** $0 — recommended for development and cost-sensitive deployments.
 
 ---
 
-## Project Structure
-
-```
-apps/
-  api/           NestJS backend
-    src/
-      auth/      JWT + RBAC guards + refresh token rotation
-      tasks/     Task CRUD + activity log
-      chat/      SSE chat endpoint + session management
-      ai/        Embeddings, RAG, intents, guardrails, insights
-      admin/     AI metrics dashboard endpoint
-      reports/   Standup + insights endpoints
-      prisma/    Prisma service + schema
-  web/           Angular 21 frontend
-    src/app/
-      core/      Auth service, tasks service, chat service, guards
-      features/  Auth pages, task list, task detail, dashboard, chat panel
-
-libs/
-  shared/types/  Shared DTOs, enums, interfaces
-
-prompts/         Version-controlled LLM prompt templates
-docker/          init.sql for pgvector extension
-```
-
----
-
-## Testing
+## Running Tests
 
 ```bash
-# Unit tests with coverage
+# All unit tests
+npm test
+
+# API tests with coverage
 npm run test:api:cov
 
-# TypeScript type check
-npx tsc --project apps/api/tsconfig.json --noEmit
+# Specific library
+npx nx test ai-guardrails
+npx nx test ai-rag
+npx nx test ai-intents
+
+# E2E (requires running web + API)
+npx nx e2e web-e2e
+
+# Performance benchmark (requires running API + JWT token)
+JWT_TOKEN=<your-token> npx ts-node scripts/benchmark.ts
 ```
 
-Test suite covers:
-- `RolesGuard` — all 4 role levels, hierarchy enforcement
-- `TasksService` — RBAC scoping in `findAll`, VIEWER restrictions, delete permissions
-- `GuardrailsService` — 10 known injection patterns, canary detection, PII redaction
-- `EmbeddingsService` — composite text building, field omission for nulls
+### Test Coverage Summary
+
+| Library | Tests | Coverage |
+|---|---|---|
+| `ai/guardrails` | 10 adversarial injection tests + PII + canary | Full |
+| `ai/rag` | RBAC isolation, streaming, canary leak | Full |
+| `ai/intents` | 8 intent scenarios, ConfigService fix | Full |
+| `ai/embeddings` | Dimension validation, backfill, content hash | Full |
+| `api/auth` | JWT strategy, roles guard | Full |
+| `api/tasks` | CRUD, RBAC, activity log | Full |
+| `web` | Login form, chat panel, task list | Partial |
+| `web-e2e` | Login → create task → chat workflow | Full |

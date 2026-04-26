@@ -116,7 +116,20 @@ export class TasksService {
     return this.http.get<{ data: ActivityEntry[] }>(`${this.apiBase}/tasks/${id}/activity`);
   }
 
+  suggestTagsPreCreate(title: string, description?: string) {
+    let url = `${this.apiBase}/tasks/suggest-tags?title=${encodeURIComponent(title)}`;
+    if (description) url += `&description=${encodeURIComponent(description)}`;
+    return this.http.get<{ data: TagSuggestions | null }>(url);
+  }
+
+  getTagSuggestions(taskId: string) {
+    return this.http.get<{ data: TagSuggestions | null }>(`${this.apiBase}/tasks/${taskId}/tag-suggestions`);
+  }
+
   submitTagFeedback(taskId: string, feedback: {
+    suggestedCategory?: string;
+    suggestedPriority?: string;
+    suggestedTags?: string[];
     acceptedCategory?: string;
     acceptedPriority?: string;
     acceptedTags?: string[];

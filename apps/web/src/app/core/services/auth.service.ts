@@ -29,6 +29,25 @@ export class AuthService {
   readonly currentUser = this._user.asReadonly();
   readonly tokens = this._tokens.asReadonly();
 
+  /** Role in the user's active organisation, decoded from the stored JWT. */
+  readonly currentRole = computed<string | null>(() => {
+    const token = this._tokens()?.accessToken;
+    if (!token) return null;
+    try {
+      const payload = JSON.parse(atob(token.split('.')[1].replace(/-/g, '+').replace(/_/g, '/'))) as { role?: string };
+      return payload.role ?? null;
+    } catch { return null; }
+  });
+
+  readonly currentOrgName = computed<string | null>(() => {
+    const user = this._user();
+    if (!user?.memberships?.length) return null;
+    return user.memberships[0]?.org?.name ?? null;
+  });
+
+  readonly isAdmin = computed(() => ['ADMIN', 'OWNER'].includes(this.currentRole() ?? ''));
+  readonly isOwner = computed(() => this.currentRole() === 'OWNER');
+
   constructor(private readonly http: HttpClient, private readonly router: Router) {}
 
   register(email: string, name: string, password: string, orgName: string) {

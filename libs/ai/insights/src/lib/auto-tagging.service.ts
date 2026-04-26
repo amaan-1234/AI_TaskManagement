@@ -1,6 +1,8 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import OpenAI from 'openai';
+import * as fs from 'fs';
+import * as path from 'path';
 import { PrismaService, withRetry } from '@org/shared/utils';
 
 export interface TagSuggestions {
@@ -12,6 +14,9 @@ export interface TagSuggestions {
 }
 
 export interface AcceptTagSuggestionsInput {
+  suggestedCategory?: string;
+  suggestedPriority?: string;
+  suggestedTags?: string[];
   acceptedCategory?: string;
   acceptedPriority?: string;
   acceptedTags?: string[];
@@ -23,6 +28,7 @@ export class AutoTaggingService {
   private readonly logger = new Logger(AutoTaggingService.name);
   private readonly openai: OpenAI;
   private readonly model: string;
+  private readonly systemPrompt: string;
 
   constructor(
     private readonly prisma: PrismaService,
@@ -33,10 +39,21 @@ export class AutoTaggingService {
       baseURL: config.get('LLM_BASE_URL', 'http://localhost:11434/v1'),
     });
     this.model = config.get('LLM_MODEL', 'llama3.1');
+    this.systemPrompt = this.loadSystemPrompt();
+  }
+
+  private loadSystemPrompt(): string {
+    try {
+      const p = path.join(process.cwd(), 'prompts', 'auto-tag-system.txt');
+      return fs.readFileSync(p, 'utf-8').trim();
+    } catch {
+      return `You are a task categorization assistant. Respond ONLY with valid JSON matching this schema:
+{"category": string, "priority": "CRITICAL"|"HIGH"|"MEDIUM"|"LOW", "tags": string[], "effortEstimate": "Small"|"Medium"|"Large", "confidence": number}`;
+    }
   }
 
   async suggest(title: string, description: string | undefined, orgId: string): Promise<TagSuggestions | null> {
-    if (process.env['FEATURE_AUTO_TAGGING'] !== 'true') return null;
+    if (this.config.get('FEATURE_AUTO_TAGGING', 'true') !== 'true') return null;
 
     try {
       const examples = await this.getFewShotExamples(orgId);
@@ -46,11 +63,7 @@ export class AutoTaggingService {
         model: this.model,
         max_tokens: 256,
         messages: [
-          {
-            role: 'system',
-            content: `You are a task categorization assistant. Respond ONLY with valid JSON matching this schema:
-{"category": string, "priority": "CRITICAL"|"HIGH"|"MEDIUM"|"LOW", "tags": string[], "effortEstimate": "Small"|"Medium"|"Large", "confidence": number}`,
-          },
+          { role: 'system', content: this.systemPrompt },
           { role: 'user', content: prompt },
         ],
       }), { label: 'auto-tagging' });
@@ -67,11 +80,23 @@ export class AutoTaggingService {
     }
   }
 
+  async suggestForTask(taskId: string): Promise<TagSuggestions | null> {
+    const task = await this.prisma.task.findUnique({
+      where: { id: taskId },
+      select: { title: true, description: true, orgId: true },
+    });
+    if (!task) return null;
+    return this.suggest(task.title, task.description ?? undefined, task.orgId);
+  }
+
   async recordFeedback(taskId: string, userId: string, dto: AcceptTagSuggestionsInput) {
     await this.prisma.aiTaggingFeedback.create({
       data: {
         taskId,
         userId,
+        suggestedCategory: dto.suggestedCategory,
+        suggestedPriority: dto.suggestedPriority,
+        suggestedTags: dto.suggestedTags ?? [],
         acceptedCategory: dto.acceptedCategory,
         acceptedPriority: dto.acceptedPriority,
         acceptedTags: dto.acceptedTags ?? [],

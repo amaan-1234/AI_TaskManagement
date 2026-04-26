@@ -21,8 +21,7 @@
       "@org/ai/rag": ["libs/ai/rag/src/index.ts"],
       "@org/ai/intents": ["libs/ai/intents/src/index.ts"],
       "@org/ai/guardrails": ["libs/ai/guardrails/src/index.ts"],
-      "@org/ai/insights": ["libs/ai/insights/src/index.ts"],
-      "@org/web/ui": ["libs/web/ui/src/index.ts"]
+      "@org/ai/insights": ["libs/ai/insights/src/index.ts"]
     }
   }
 }

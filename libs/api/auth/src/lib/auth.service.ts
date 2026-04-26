@@ -2,6 +2,8 @@ import {
   Injectable,
   UnauthorizedException,
   ConflictException,
+  BadRequestException,
+  NotFoundException,
 } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import { ConfigService } from '@nestjs/config';
@@ -101,6 +103,43 @@ export class AuthService {
 
     const { passwordHash: _, ...safe } = user;
     return safe;
+  }
+
+  /** Returns info about an invite (org name + role) without requiring auth. */
+  async getInviteInfo(token: string) {
+    const invite = await this.prisma.invitation.findUnique({
+      where: { token },
+      include: { org: { select: { name: true } } },
+    });
+    if (!invite) throw new NotFoundException('Invitation not found or expired');
+    if (invite.acceptedAt) throw new BadRequestException('Invitation already used');
+    if (invite.expiresAt < new Date()) throw new BadRequestException('Invitation has expired');
+    return { orgName: invite.org.name, role: invite.role, email: invite.email };
+  }
+
+  /** Creates user + joins existing org (does NOT create a new org). */
+  async acceptInvite(token: string, name: string, password: string) {
+    const invite = await this.prisma.invitation.findUnique({
+      where: { token },
+      include: { org: true },
+    });
+    if (!invite) throw new NotFoundException('Invitation not found');
+    if (invite.acceptedAt) throw new BadRequestException('Invitation already used');
+    if (invite.expiresAt < new Date()) throw new BadRequestException('Invitation has expired');
+
+    const existing = await this.prisma.user.findUnique({ where: { email: invite.email } });
+    if (existing) throw new ConflictException('An account with this email already exists. Please log in.');
+
+    const passwordHash = await bcrypt.hash(password, 12);
+
+    const result = await this.prisma.$transaction(async (tx) => {
+      const user = await tx.user.create({ data: { email: invite.email, name, passwordHash } });
+      await tx.orgMembership.create({ data: { userId: user.id, orgId: invite.orgId, role: invite.role } });
+      await tx.invitation.update({ where: { id: invite.id }, data: { acceptedAt: new Date() } });
+      return { user };
+    });
+
+    return this.issueTokens(result.user.id, result.user.email, invite.orgId, invite.role);
   }
 
   private async issueTokens(userId: string, email: string, orgId: string, role: Role) {

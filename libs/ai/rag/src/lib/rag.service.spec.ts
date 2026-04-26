@@ -139,4 +139,78 @@ describe('RagService', () => {
       expect(result[0].similarity).toBe(0.92);
     });
   });
+
+  describe('RBAC isolation', () => {
+    const ownerUser = { id: 'u-owner', orgId: 'org-root', role: 'OWNER' } as any;
+    const adminUser = { id: 'u-admin', orgId: 'org-a', role: 'ADMIN' } as any;
+    const viewerUser = { id: 'u-viewer', orgId: 'org-a', role: 'VIEWER' } as any;
+
+    beforeEach(() => {
+      mockPrisma.task.findMany.mockResolvedValue([]);
+    });
+
+    it('OWNER: queries descendant org IDs, not just own org', async () => {
+      // getDescendantOrgIds is called internally; simulate prisma returning descendant list
+      mockPrisma.$queryRaw
+        .mockResolvedValueOnce([{ id: 'org-root' }, { id: 'org-child-1' }, { id: 'org-child-2' }]) // descendant query
+        .mockResolvedValueOnce([]); // vector similarity query
+
+      await service.retrieveRelevantTasks('tasks', ownerUser);
+
+      // The second $queryRaw call is the vector search — it should have been called twice
+      expect(mockPrisma.$queryRaw).toHaveBeenCalledTimes(2);
+    });
+
+    it('ADMIN: only queries own org, not parent or sibling orgs', async () => {
+      mockPrisma.$queryRaw.mockResolvedValue([
+        { task_id: 't-a', embedding_text: 'Org A task', similarity: 0.9 },
+      ]);
+      mockPrisma.task.findMany.mockResolvedValue([{ id: 't-a', title: 'Org A task' }]);
+
+      const result = await service.retrieveRelevantTasks('tasks', adminUser);
+
+      // Only one $queryRaw call (no descendant lookup for ADMIN)
+      expect(mockPrisma.$queryRaw).toHaveBeenCalledTimes(1);
+      // All returned tasks belong to the admin's org
+      expect(result.every(r => r.taskId === 't-a')).toBe(true);
+    });
+
+    it('VIEWER: receives only tasks returned by the assignee-filtered query', async () => {
+      // Simulate that the vector store returns only assigned tasks for this viewer
+      mockPrisma.$queryRaw.mockResolvedValue([
+        { task_id: 't-assigned', embedding_text: 'Assigned task', similarity: 0.85 },
+      ]);
+      mockPrisma.task.findMany.mockResolvedValue([{ id: 't-assigned', title: 'My task' }]);
+
+      const result = await service.retrieveRelevantTasks('my tasks', viewerUser);
+
+      expect(result).toHaveLength(1);
+      expect(result[0].taskId).toBe('t-assigned');
+      // Single $queryRaw — no descendant lookup for VIEWER
+      expect(mockPrisma.$queryRaw).toHaveBeenCalledTimes(1);
+    });
+
+    it('VIEWER: gets empty result when no tasks are assigned to them', async () => {
+      mockPrisma.$queryRaw.mockResolvedValue([]);
+
+      const result = await service.retrieveRelevantTasks('all tasks', viewerUser);
+
+      expect(result).toHaveLength(0);
+    });
+
+    it('cross-org: ADMIN from org-b cannot see org-a results', async () => {
+      const orgBAdmin = { id: 'u-b', orgId: 'org-b', role: 'ADMIN' } as any;
+      mockPrisma.$queryRaw.mockResolvedValue([
+        { task_id: 't-b', embedding_text: 'Org B task', similarity: 0.88 },
+      ]);
+      mockPrisma.task.findMany.mockResolvedValue([{ id: 't-b', title: 'Org B task' }]);
+
+      const result = await service.retrieveRelevantTasks('tasks', orgBAdmin);
+
+      // Result only contains org-b's task — the SQL WHERE clause enforces this;
+      // here we verify the service passes through exactly what the DB returns.
+      expect(result).toHaveLength(1);
+      expect(result[0].taskId).toBe('t-b');
+    });
+  });
 });

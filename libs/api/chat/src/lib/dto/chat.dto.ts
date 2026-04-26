@@ -19,8 +19,13 @@ export class ChatHistoryQueryDto {
   @IsOptional()
   limit?: number;
 
-  @ApiPropertyOptional()
-  @IsString()
+  @ApiPropertyOptional({ description: 'Session ID to load history from; defaults to latest session' })
+  @IsUUID()
+  @IsOptional()
+  sessionId?: string;
+
+  @ApiPropertyOptional({ description: 'Message ID cursor for pagination (load messages before this ID)' })
+  @IsUUID()
   @IsOptional()
   before?: string;
 }

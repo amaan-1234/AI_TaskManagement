@@ -49,8 +49,10 @@ model User {
   activityLogs    TaskActivityLog[]
   chatSessions    ChatSession[]
   refreshTokens   RefreshToken[]
-  llmLogs         LlmLog[]
-  taggingFeedback AiTaggingFeedback[]
+  llmLogs              LlmLog[]
+  taggingFeedback      AiTaggingFeedback[]
+  standupReports       StandupReport[]
+  invitationsCreated   Invitation[]        @relation("InvitationCreator")
 
   @@map("users")
 }
@@ -64,8 +66,10 @@ model Organization {
 
   parent      Organization?   @relation("OrgHierarchy", fields: [parentId], references: [id])
   children    Organization[]  @relation("OrgHierarchy")
-  memberships OrgMembership[]
-  tasks       Task[]
+  memberships    OrgMembership[]
+  tasks          Task[]
+  standupReports StandupReport[]
+  invitations    Invitation[]
 
   @@map("organizations")
 }
@@ -95,15 +99,21 @@ model Task {
   category       String?
   tags           String[]
   dueDate        DateTime?    @map("due_date")
-  orgId          String       @map("org_id") @db.Uuid
-  assigneeId     String?      @map("assignee_id") @db.Uuid
-  createdById    String       @map("created_by_id") @db.Uuid
-  effortEstimate String?      @map("effort_estimate")
-  createdAt      DateTime     @default(now()) @map("created_at")
-  updatedAt      DateTime     @updatedAt @map("updated_at")
+  orgId           String       @map("org_id") @db.Uuid
+  assigneeId      String?      @map("assignee_id") @db.Uuid
+  createdById     String       @map("created_by_id") @db.Uuid
+  effortEstimate  String?      @map("effort_estimate")
+  recurrence      String?      @map("recurrence")         // none | daily | weekly | monthly
+  recurrenceDay   Int?         @map("recurrence_day")     // 0-6 for weekly, 1-31 for monthly
+  recurrenceTime  String?      @map("recurrence_time")    // HH:MM
+  parentTaskId    String?      @map("parent_task_id") @db.Uuid
+  createdAt       DateTime     @default(now()) @map("created_at")
+  updatedAt       DateTime     @updatedAt @map("updated_at")
 
   org             Organization      @relation(fields: [orgId], references: [id])
   assignee        User?             @relation("TaskAssignee", fields: [assigneeId], references: [id])
+  parentTask      Task?             @relation("TaskRecurrence", fields: [parentTaskId], references: [id])
+  childTasks      Task[]            @relation("TaskRecurrence")
   activity        TaskActivityLog[]
   embedding       TaskEmbedding?
   taggingFeedback AiTaggingFeedback[]
@@ -240,4 +250,37 @@ model AiTaggingFeedback {
 
   @@index([taskId])
   @@map("ai_tagging_feedback")
+}
+
+model StandupReport {
+  id        String   @id @default(dbgenerated("uuid_generate_v4()")) @db.Uuid
+  userId    String   @map("user_id") @db.Uuid
+  orgId     String   @map("org_id") @db.Uuid
+  content   String
+  createdAt DateTime @default(now()) @map("created_at")
+
+  user User         @relation(fields: [userId], references: [id])
+  org  Organization @relation(fields: [orgId], references: [id])
+
+  @@index([userId, createdAt])
+  @@map("standup_reports")
+}
+
+model Invitation {
+  id          String    @id @default(dbgenerated("uuid_generate_v4()")) @db.Uuid
+  orgId       String    @map("org_id") @db.Uuid
+  email       String
+  role        Role      @default(MEMBER)
+  token       String    @unique @default(dbgenerated("uuid_generate_v4()")) @db.Uuid
+  createdById String    @map("created_by_id") @db.Uuid
+  expiresAt   DateTime  @map("expires_at")
+  acceptedAt  DateTime? @map("accepted_at")
+  createdAt   DateTime  @default(now()) @map("created_at")
+
+  org       Organization @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  createdBy User         @relation("InvitationCreator", fields: [createdById], references: [id])
+
+  @@index([token])
+  @@index([orgId])
+  @@map("invitations")
 }

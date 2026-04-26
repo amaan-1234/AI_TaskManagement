@@ -11,6 +11,7 @@ import {
   UseGuards,
 } from '@nestjs/common';
 import { ApiTags, ApiBearerAuth, ApiOperation } from '@nestjs/swagger';
+import { ConfigService } from '@nestjs/config';
 import { TasksService } from './tasks.service';
 import { CreateTaskDto, UpdateTaskDto, TaskFilterDto, AcceptTagSuggestionsDto } from './dto/task.dto';
 import { CurrentUser, Roles, RolesGuard } from '@org/api/auth';
@@ -27,6 +28,7 @@ export class TasksController {
   constructor(
     private readonly tasksService: TasksService,
     private readonly autoTagging: AutoTaggingService,
+    private readonly config: ConfigService,
   ) {}
 
   @Post()
@@ -36,7 +38,7 @@ export class TasksController {
 
     let suggestions = null;
     if (
-      process.env['FEATURE_AUTO_TAGGING'] === 'true' &&
+      this.config.get('FEATURE_AUTO_TAGGING', 'true') === 'true' &&
       (!dto.category || !dto.priority || !dto.tags?.length)
     ) {
       suggestions = await this.autoTagging.suggest(dto.title, dto.description, user.orgId);
@@ -50,6 +52,20 @@ export class TasksController {
   async findAll(@Query() filter: TaskFilterDto, @CurrentUser() user: AuthUser) {
     const result = await this.tasksService.findAll(filter, user);
     return ok(result.tasks, result.meta);
+  }
+
+  // Static routes must be declared before parameterised /:id routes so Express
+  // routes them correctly without relying on implicit NestJS reordering.
+  @Get('suggest-tags')
+  @ApiOperation({ summary: 'Get AI tag suggestions for a new task (pre-creation)' })
+  async suggestTagsPreCreate(
+    @Query('title') title: string,
+    @Query('description') description: string | undefined,
+    @CurrentUser() user: AuthUser,
+  ) {
+    if (!title?.trim()) return ok(null);
+    const suggestions = await this.autoTagging.suggest(title.trim(), description, user.orgId);
+    return ok(suggestions);
   }
 
   @Get(':id')
@@ -83,6 +99,13 @@ export class TasksController {
   async getActivity(@Param('id', ParseUUIDPipe) id: string, @CurrentUser() user: AuthUser) {
     const activity = await this.tasksService.getActivity(id, user);
     return ok(activity);
+  }
+
+  @Get(':id/tag-suggestions')
+  @ApiOperation({ summary: 'Get AI tag suggestions for an existing task' })
+  async getTagSuggestions(@Param('id', ParseUUIDPipe) id: string) {
+    const suggestions = await this.autoTagging.suggestForTask(id);
+    return ok(suggestions);
   }
 
   @Post(':id/tagging-feedback')

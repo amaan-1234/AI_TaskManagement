@@ -9,5 +9,9 @@ export const AUTH_ROUTES: Route[] = [
     path: 'register',
     loadComponent: () => import('./register.component').then(m => m.RegisterComponent),
   },
+  {
+    path: 'accept-invite',
+    loadComponent: () => import('./accept-invite.component').then(m => m.AcceptInviteComponent),
+  },
   { path: '', redirectTo: 'login', pathMatch: 'full' },
 ];

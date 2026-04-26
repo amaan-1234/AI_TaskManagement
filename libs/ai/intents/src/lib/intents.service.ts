@@ -13,6 +13,11 @@ const CreateTaskParamsSchema = z.object({
   priority: z.enum(['CRITICAL', 'HIGH', 'MEDIUM', 'LOW']).optional(),
   assigneeId: z.string().uuid().optional(),
   dueDate: z.string().optional(),
+  recurrence: z.enum(['none', 'daily', 'weekly', 'monthly']).optional(),
+  // Day index for weekly (0=Mon…6=Sun) or day-of-month for monthly (1-31)
+  recurrenceDay: z.number().int().min(0).max(31).optional(),
+  // HH:MM format, e.g. "15:00"
+  recurrenceTime: z.string().regex(/^\d{2}:\d{2}$/).optional(),
 });
 
 const UpdateTaskParamsSchema = z.object({
@@ -49,7 +54,10 @@ const TOOLS: OpenAI.ChatCompletionTool[] = [
           category: { type: 'string', enum: ['Work', 'Personal', 'Health', 'Finance', 'Other'] },
           priority: { type: 'string', enum: ['CRITICAL', 'HIGH', 'MEDIUM', 'LOW'] },
           assigneeId: { type: 'string', description: 'UUID of assignee' },
-          dueDate: { type: 'string', description: 'ISO date string' },
+          dueDate: { type: 'string', description: 'ISO date string (YYYY-MM-DD)' },
+          recurrence: { type: 'string', enum: ['none', 'daily', 'weekly', 'monthly'], description: 'Repeat schedule frequency' },
+          recurrenceDay: { type: 'integer', minimum: 0, maximum: 31, description: 'For weekly: day of week (0=Monday, 1=Tuesday … 6=Sunday). For monthly: day of month (1-31).' },
+          recurrenceTime: { type: 'string', description: 'Time of day in HH:MM 24-hour format, e.g. "15:00" for 3pm' },
         },
         required: ['title'],
       },
@@ -91,6 +99,14 @@ const TOOLS: OpenAI.ChatCompletionTool[] = [
   {
     type: 'function',
     function: {
+      name: 'status_report',
+      description: 'Generate a standup or status report summarising recent task activity',
+      parameters: { type: 'object', properties: {} },
+    },
+  },
+  {
+    type: 'function',
+    function: {
       name: 'query_tasks',
       description: 'Search or filter tasks based on user query criteria',
       parameters: {
@@ -124,7 +140,7 @@ export class IntentsService {
   }
 
   async classify(message: string): Promise<IntentResult> {
-    if (process.env['FEATURE_INTENT_DETECTION'] !== 'true') {
+    if (this.config.get('FEATURE_INTENT_DETECTION', 'true') !== 'true') {
       return { intent: ChatIntent.QUERY, requiresConfirmation: false };
     }
 
@@ -155,11 +171,11 @@ If it's a general question, do NOT use any tool.`,
       switch (toolCall.function.name) {
         case 'create_task': {
           const params = this.guardrails.validateToolCallParams(CreateTaskParamsSchema, args);
+          // CREATE is safe and reversible — execute immediately without a confirmation round-trip.
           return {
             intent: ChatIntent.CREATE_TASK,
             params,
-            requiresConfirmation: true,
-            confirmationMessage: `I'll create a task: **"${params.title}"**${params.priority ? ` (${params.priority})` : ''}${params.dueDate ? ` due ${params.dueDate}` : ''}. Confirm?`,
+            requiresConfirmation: false,
           };
         }
         case 'update_task': {
@@ -180,6 +196,8 @@ If it's a general question, do NOT use any tool.`,
             confirmationMessage: `⚠️ I'll permanently delete task ${params.taskId}. This cannot be undone. Confirm?`,
           };
         }
+        case 'status_report':
+          return { intent: ChatIntent.STATUS_REPORT, requiresConfirmation: false };
         case 'query_tasks':
           return { intent: ChatIntent.QUERY, params: args, requiresConfirmation: false };
         default:
@@ -187,7 +205,7 @@ If it's a general question, do NOT use any tool.`,
       }
     } catch (err) {
       this.logger.error('Intent classification failed', err);
-      return { intent: ChatIntent.QUERY, requiresConfirmation: false };
+      return { intent: ChatIntent.UNKNOWN, requiresConfirmation: false };
     }
   }
 }

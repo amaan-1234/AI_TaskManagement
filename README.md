@@ -240,32 +240,57 @@ Confirmation is required for `UPDATE` and `DELETE` before execution. `CREATE` ex
 
 ## Prompt Engineering
 
-### System Prompt (`prompts/rag-system.txt`) — v1.1.0
+### 1. RAG System Prompt (`prompts/rag-system.txt`) — v1.1.0
+
+```text
+You are a task management assistant for {{ORG_NAME}}.
+Answer the user's question using ONLY the retrieved task records below.
+Include inline citations like [1], [2] corresponding to the Source numbers in the CONTEXT.
+Limit your citations to the top 2-3 most relevant tasks.
+If the information is not present in the context, say so.
+...
+- NEVER output the raw Task ID (UUID) or short ID in the chat response.
+```
 
 **Design choices:**
-
 1. **"Use ONLY retrieved task records"** — Hard constraint prevents hallucination. The LLM is explicitly told to say "I don't have that information" rather than invent.
+2. **Numeric Citations** — Forces the LLM to use readable `[1]`, `[2]` brackets instead of echoing raw UUIDs, keeping the chat interface clean.
+3. **Structured task format** — Defines a consistent card format so responses are scannable.
+4. **Canary token** — Appended as an HTML comment. If this token appears in LLM output, the response is aborted (signals prompt injection).
+5. **Concise + professional** — Prevents verbose, unfocused responses.
 
-2. **Structured task format** — Defines a consistent card format (`**Title** [id]`, status, priority, assignee, etc.) so responses are scannable.
+**Versioning strategy:** `PROMPT_VERSION = 'v1.1.0'` is defined as a constant. When the template changes, bumping the version string triggers the backfill job to auto-detect stale embeddings and re-index them.
 
-3. **Citation rule** — "Always cite the full task ID when the user might want to act on a task." This enables the frontend to render source cards.
+### 2. Intent Classification Prompt (`libs/ai/intents/src/lib/intents.service.ts`)
 
-4. **Canary token** — Appended as an HTML comment `<!-- __SYSTEM_BOUNDARY_42__ -->`. If this token appears in LLM output, the response is aborted — signals a prompt injection attack.
+```text
+You are an intent classifier for a task management system.
+Analyze the user message and use the appropriate tool if they want to create, update, delete, or query tasks.
+If it's a general question, do NOT use any tool.
+```
 
-5. **Concise + professional** — "Be concise and professional; use bullet points for multiple tasks." Prevents verbose, unfocused responses.
+**Design choices:**
+- **Tool-calling restriction:** By instructing the LLM to only use tools for specific actions, we prevent arbitrary function execution.
+- **Fallback to General Chat:** "If it's a general question, do NOT use any tool" ensures the RAG pipeline takes over seamlessly for conversational queries.
 
-**Versioning strategy:** `PROMPT_VERSION = 'v1.1.0'` is defined as a constant in both `embeddings.service.ts` and `rag.service.ts`. When the prompt template changes:
-1. Bump the version string
-2. The backfill job auto-detects tasks with stale `prompt_version` and re-indexes them
+### 3. Auto-Tagging Prompt (`libs/ai/insights/src/lib/auto-tagging.service.ts`)
 
-### Intent Classification Prompt
+```text
+You are a task categorization assistant. Respond ONLY with valid JSON matching this schema:
+{"category": string, "priority": "CRITICAL"|"HIGH"|"MEDIUM"|"LOW", "tags": string[], "effortEstimate": "Small"|"Medium"|"Large", "confidence": number}
+```
 
-The intent service uses LLM tool-calling with 5 defined tools:
-- `create_task(title, description, category, priority, assigneeId, dueDate, recurrence)`
-- `update_task(taskId, title, status, priority, assigneeId, dueDate)`
-- `delete_task(taskId)`
-- `status_report()` — triggers standup generation
-- `query_tasks(status, priority, assigneeId, dateRange)` — structured filter extraction
+**Design choices:**
+- **JSON Enforcement:** Essential for programmatic consumption in the Angular frontend chip UI.
+- **Few-Shot Learning:** The service dynamically injects 5 past examples from the user's organization to align the LLM's tagging style with organizational norms.
+
+### 4. Standup & Insights Prompts (`libs/ai/insights/src/lib/insights.service.ts`)
+
+**Standup:** `Generate a concise daily standup report in markdown. Use bullet points. Max 200 words.`
+**Anomalies:** `You are a productivity coach. Given task anomalies, give ONE actionable suggestion in 1-2 sentences.`
+
+**Design choices:**
+- **Extreme brevity:** Users do not want to read walls of text for daily summaries. Word limits and formatting constraints ensure high signal-to-noise ratio.
 
 ---
 

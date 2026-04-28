@@ -86,7 +86,7 @@ describe('AuthService', () => {
   describe('refresh', () => {
     it('should delete old token and issue new tokens', async () => {
       prisma.refreshToken.delete.mockResolvedValue({});
-      prisma.orgMembership.findFirst.mockResolvedValue({ orgId: 'o1', role: 'MEMBER' });
+      prisma.orgMembership.findFirst.mockResolvedValue({ orgId: 'o1', role: 'VIEWER' });
       prisma.user.findUniqueOrThrow.mockResolvedValue({ id: 'u1', email: 'a@b.com' });
       prisma.refreshToken.create.mockResolvedValue({});
 

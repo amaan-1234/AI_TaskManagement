@@ -77,23 +77,39 @@ const SUGGESTED_PROMPTS = [
               }
             </div>
 
-            <!-- Source cards -->
-            @if (msg.sources && msg.sources.length > 0) {
+            <!-- Sources section — only for completed assistant messages that went through RAG -->
+            @if (msg.role === 'assistant' && !msg.streaming && isRagSources(msg.sources)) {
               <div class="sources">
-                <p class="sources-label">Sources</p>
-                <div class="source-cards">
-                  @for (src of msg.sources; track src.taskId) {
-                    <button class="source-card" (click)="navigateToTask(src.taskId)">
-                      <span class="source-title">{{ src.title }}</span>
-                      <span class="similarity">{{ (src.similarity * 100).toFixed(0) }}%</span>
-                    </button>
+                @if (msg.sources.length > 0) {
+                  <button class="sources-toggle" (click)="toggleSources(msg.id)">
+                    <span class="sources-icon">📎</span>
+                    Sources ({{ msg.sources.length }})
+                    <span class="sources-chevron" [class.open]="isSourcesExpanded(msg.id)">›</span>
+                  </button>
+                  @if (isSourcesExpanded(msg.id)) {
+                    <div class="source-cards">
+                      @for (src of topSources(msg); track src.taskId) {
+                        <button class="source-card" (click)="navigateToTask(src.taskId)">
+                          <span class="source-title">{{ src.title }}</span>
+                          <span class="similarity-badge">{{ (src.similarity * 100).toFixed(0) }}%</span>
+                        </button>
+                      }
+                    </div>
                   }
-                </div>
+                }
               </div>
             }
           </div>
         }
       </div>
+
+      <!-- Undo toast — appears for 10 seconds after a destructive mutation -->
+      @if (chatService.pendingUndo()) {
+        <div class="undo-toast">
+          <span class="undo-label">{{ chatService.pendingUndo()!.description }}</span>
+          <button class="undo-btn" (click)="executeUndo()">Undo</button>
+        </div>
+      }
 
       <!-- Input bar -->
       <div class="input-area">
@@ -164,13 +180,27 @@ const SUGGESTED_PROMPTS = [
     .message.assistant .bubble { background:#fff; border:1px solid var(--border-color); border-bottom-left-radius:3px; box-shadow:var(--shadow-xs); }
     .cursor { animation:blink .8s infinite; }
     @keyframes blink { 0%,100%{opacity:1}50%{opacity:0} }
-    .sources { margin-top:8px; max-width:88%; }
-    .sources-label { font-size:.7rem; color:var(--text-muted); margin:0 0 5px; font-weight:600; text-transform:uppercase; letter-spacing:.06em; }
-    .source-cards { display:flex; flex-wrap:wrap; gap:5px; }
-    .source-card { display:flex; align-items:center; gap:6px; padding:5px 11px; background:#fff; border:1.5px solid var(--color-primary-mid); border-radius:var(--radius-pill); cursor:pointer; transition:all .15s; font-size:.75rem; }
+    /* Sources */
+    .sources { margin-top:6px; max-width:88%; }
+    .sources-toggle { display:flex; align-items:center; gap:5px; padding:4px 10px; background:transparent; border:1px solid var(--border-color); border-radius:var(--radius-pill); cursor:pointer; font-size:.72rem; font-weight:600; color:var(--text-secondary); transition:all .15s; width:100%; text-align:left; }
+    .sources-toggle:hover { background:var(--color-primary-light); border-color:var(--color-primary-mid); color:var(--color-primary); }
+    .sources-icon { font-size:.85rem; }
+    .sources-chevron { margin-left:auto; font-size:1rem; transition:transform .2s; display:inline-block; }
+    .sources-chevron.open { transform:rotate(90deg); }
+    .source-cards { display:flex; flex-direction:column; gap:4px; margin-top:5px; }
+    .source-card { display:flex; align-items:center; gap:8px; padding:6px 11px; background:#fff; border:1.5px solid var(--color-primary-mid); border-radius:var(--radius-md); cursor:pointer; transition:all .15s; font-size:.75rem; text-align:left; width:100%; }
     .source-card:hover { background:var(--color-primary-light); border-color:var(--color-primary); }
-    .source-title { color:var(--color-primary); font-weight:600; max-width:130px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-    .similarity { color:var(--text-muted); font-size:.7rem; }
+    .source-title { color:var(--color-primary); font-weight:600; flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+    .similarity-badge { padding:2px 7px; background:var(--color-primary-light); color:var(--color-primary); border-radius:var(--radius-pill); font-size:.7rem; font-weight:700; flex-shrink:0; }
+    .no-sources-label { display:flex; align-items:center; gap:6px; font-size:.72rem; color:var(--text-muted); font-style:italic; margin:4px 0 0; }
+    .no-sources-icon { font-size:.85rem; }
+    /* Undo toast */
+    .undo-toast { display:flex; align-items:center; justify-content:space-between; gap:10px; padding:10px 16px; background:#1e293b; color:#fff; font-size:.8rem; animation:slideUp .2s ease; }
+    @keyframes slideUp { from{transform:translateY(8px);opacity:0} to{transform:translateY(0);opacity:1} }
+    .undo-label { flex:1; font-weight:500; }
+    .undo-btn { padding:5px 14px; background:#6366f1; color:#fff; border:none; border-radius:var(--radius-md); cursor:pointer; font-size:.78rem; font-weight:700; transition:background .15s; white-space:nowrap; }
+    .undo-btn:hover { background:#4f46e5; }
+    /* Input */
     .input-area { padding:14px; border-top:1px solid var(--border-light); background:#fff; }
     .input-wrap { border:1.5px solid var(--border-color); border-radius:var(--radius-lg); overflow:hidden; background:#fff; transition:border-color .15s,box-shadow .15s; }
     .input-wrap:focus-within { border-color:var(--color-primary); box-shadow:0 0 0 3px rgba(99,102,241,.1); }
@@ -187,6 +217,7 @@ const SUGGESTED_PROMPTS = [
     .send-btn:hover:not(:disabled) { background:var(--color-primary-hover); box-shadow:0 3px 10px rgba(99,102,241,.4); }
     .send-btn:disabled { opacity:.45; cursor:not-allowed; }
     .retry-btn { margin-top:8px; padding:5px 12px; background:var(--color-primary); color:#fff; border:none; border-radius:var(--radius-md); cursor:pointer; font-size:.8rem; font-weight:600; }
+    .task-ref { font-family:monospace; background:rgba(99,102,241,.08); color:var(--color-primary); border-radius:3px; padding:0 3px; }
   `],
 })
 export class ChatPanelComponent implements AfterViewChecked, OnChanges {
@@ -199,6 +230,7 @@ export class ChatPanelComponent implements AfterViewChecked, OnChanges {
   isRecording = false;
   readonly speechSupported = typeof window !== 'undefined' && ('SpeechRecognition' in window || 'webkitSpeechRecognition' in window);
 
+  private readonly _expandedSources = new Set<string>();
   private shouldScroll = false;
   private initialized = false;
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -220,7 +252,6 @@ export class ChatPanelComponent implements AfterViewChecked, OnChanges {
         this.initialized = true;
         this.chatService.initialize();
       }
-      // Auto-focus the textarea after the drawer animation completes (~250ms).
       setTimeout(() => this.scrollContainer?.nativeElement && this.focusInput(), 280);
     }
   }
@@ -237,6 +268,30 @@ export class ChatPanelComponent implements AfterViewChecked, OnChanges {
       this.scrollToBottom();
       this.shouldScroll = false;
     }
+  }
+
+  toggleSources(msgId: string): void {
+    if (this._expandedSources.has(msgId)) {
+      this._expandedSources.delete(msgId);
+    } else {
+      this._expandedSources.add(msgId);
+    }
+  }
+
+  isSourcesExpanded(msgId: string): boolean {
+    return this._expandedSources.has(msgId);
+  }
+
+  topSources(msg: ChatMessage) {
+    return (Array.isArray(msg.sources) ? msg.sources : []).slice(0, 3);
+  }
+
+  isRagSources(sources: any): boolean {
+    return Array.isArray(sources);
+  }
+
+  async executeUndo(): Promise<void> {
+    await this.chatService.executeUndo();
   }
 
   onEnter(event: Event) {
@@ -290,12 +345,15 @@ export class ChatPanelComponent implements AfterViewChecked, OnChanges {
     this.recognition.onend   = () => { this.isRecording = false; };
     this.recognition.onerror = () => { this.isRecording = false; };
 
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
     this.recognition.onresult = (event: any) => {
       const transcript = Array.from(event.results as unknown[])
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
         .map((r: any) => r[0].transcript as string)
         .join('');
       this.inputText = transcript;
 
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
       if ((event.results[event.results.length - 1] as any).isFinal) {
         this.recognition?.stop();
       }
@@ -310,22 +368,20 @@ export class ChatPanelComponent implements AfterViewChecked, OnChanges {
         this.chatService.clearLocalMessages();
         this.chatService.sessionId.set(undefined);
         localStorage.removeItem('chat_session_id');
+        this._expandedSources.clear();
       },
-      error: () => this.chatService.clearLocalMessages(), // clear locally even if API fails
+      error: () => this.chatService.clearLocalMessages(),
     });
   }
 
   retryLast() {
     const msgs = this.chatService.messages();
-    // Find the last user message and the failed assistant message after it.
     const lastUserIdx = [...msgs].map((m, i) => ({ m, i })).reverse().find(({ m }) => m.role === 'user')?.i;
     if (lastUserIdx === undefined) return;
 
     const lastUserMsg = msgs[lastUserIdx];
-    const failedAssistantId = msgs[lastUserIdx + 1]?.id; // assistant bubble right after the user message
+    const failedAssistantId = msgs[lastUserIdx + 1]?.id;
 
-    // Remove both the user message and the failed assistant response so ask()
-    // can add fresh versions of both without creating duplicates.
     this.chatService.messages.update(ms =>
       ms.filter(m => m.id !== lastUserMsg.id && m.id !== failedAssistantId),
     );
@@ -334,6 +390,9 @@ export class ChatPanelComponent implements AfterViewChecked, OnChanges {
 
   formatContent(text: string): string {
     return text
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
       .replace(/\*\*(.*?)\*\*/g, '<strong>$1</strong>')
       .replace(/`([^`]+)`/g, '<code>$1</code>')
       .replace(/\[([^\]]+)\]/g, '<span class="task-ref">[$1]</span>');

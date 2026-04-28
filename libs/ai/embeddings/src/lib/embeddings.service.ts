@@ -25,7 +25,6 @@ const PRIORITY_LABELS: Record<string, string> = {
 
 const ROLE_LABELS: Record<string, string> = {
   VIEWER: 'Viewer',
-  MEMBER: 'Member',
   ADMIN: 'Admin',
   OWNER: 'Owner',
 };

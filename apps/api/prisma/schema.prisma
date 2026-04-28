@@ -14,7 +14,6 @@ datasource db {
 
 enum Role {
   VIEWER
-  MEMBER
   ADMIN
   OWNER
 }
@@ -78,7 +77,7 @@ model OrgMembership {
   id        String   @id @default(dbgenerated("uuid_generate_v4()")) @db.Uuid
   userId    String   @map("user_id") @db.Uuid
   orgId     String   @map("org_id") @db.Uuid
-  role      Role     @default(MEMBER)
+  role      Role     @default(VIEWER)
   createdAt DateTime @default(now()) @map("created_at")
 
   user User         @relation(fields: [userId], references: [id], onDelete: Cascade)
@@ -270,7 +269,7 @@ model Invitation {
   id          String    @id @default(dbgenerated("uuid_generate_v4()")) @db.Uuid
   orgId       String    @map("org_id") @db.Uuid
   email       String
-  role        Role      @default(MEMBER)
+  role        Role      @default(VIEWER)
   token       String    @unique @default(dbgenerated("uuid_generate_v4()")) @db.Uuid
   createdById String    @map("created_by_id") @db.Uuid
   expiresAt   DateTime  @map("expires_at")

@@ -11,7 +11,7 @@ const CreateTaskParamsSchema = z.object({
   description: z.string().optional(),
   category: z.enum(['Work', 'Personal', 'Health', 'Finance', 'Other']).optional(),
   priority: z.enum(['CRITICAL', 'HIGH', 'MEDIUM', 'LOW']).optional(),
-  assigneeId: z.string().uuid().optional(),
+  assigneeId: z.string().optional(),
   dueDate: z.string().optional(),
   recurrence: z.enum(['none', 'daily', 'weekly', 'monthly']).optional(),
   // Day index for weekly (0=Mon…6=Sun) or day-of-month for monthly (1-31)
@@ -21,17 +21,19 @@ const CreateTaskParamsSchema = z.object({
 });
 
 const UpdateTaskParamsSchema = z.object({
-  taskId: z.string().uuid(),
+  taskId: z.string().min(4).optional(),
+  taskTitle: z.string().optional(),
   title: z.string().optional(),
   status: z.enum(['TODO', 'IN_PROGRESS', 'IN_REVIEW', 'DONE', 'BLOCKED']).optional(),
   priority: z.enum(['CRITICAL', 'HIGH', 'MEDIUM', 'LOW']).optional(),
-  assigneeId: z.string().uuid().optional(),
+  assigneeId: z.string().optional(),
   dueDate: z.string().optional(),
-});
+}).refine((d) => d.taskId || d.taskTitle, { message: 'taskId or taskTitle required' });
 
 const DeleteTaskParamsSchema = z.object({
-  taskId: z.string().uuid(),
-});
+  taskId: z.string().min(4).optional(),
+  taskTitle: z.string().optional(),
+}).refine((d) => d.taskId || d.taskTitle, { message: 'taskId or taskTitle required' });
 
 export interface IntentResult {
   intent: ChatIntent;
@@ -71,14 +73,14 @@ const TOOLS: OpenAI.ChatCompletionTool[] = [
       parameters: {
         type: 'object',
         properties: {
-          taskId: { type: 'string', description: 'UUID of task to update' },
+          taskId: { type: 'string', description: 'UUID of task to update (if known)' },
+          taskTitle: { type: 'string', description: 'Title or name of the task to update (use when UUID is not known)' },
           title: { type: 'string' },
           status: { type: 'string', enum: ['TODO', 'IN_PROGRESS', 'IN_REVIEW', 'DONE', 'BLOCKED'] },
           priority: { type: 'string', enum: ['CRITICAL', 'HIGH', 'MEDIUM', 'LOW'] },
           assigneeId: { type: 'string' },
           dueDate: { type: 'string' },
         },
-        required: ['taskId'],
       },
     },
   },
@@ -90,9 +92,9 @@ const TOOLS: OpenAI.ChatCompletionTool[] = [
       parameters: {
         type: 'object',
         properties: {
-          taskId: { type: 'string', description: 'UUID of task to delete' },
+          taskId: { type: 'string', description: 'UUID or prefix of the task if known' },
+          taskTitle: { type: 'string', description: 'Task title or name when the UUID is not known' },
         },
-        required: ['taskId'],
       },
     },
   },
@@ -139,10 +141,78 @@ export class IntentsService {
     this.model = config.get('LLM_MODEL', 'llama3.1');
   }
 
-  async classify(message: string): Promise<IntentResult> {
+  private classifyLocal(message: string, context?: { recentTaskId?: string }): IntentResult | null {
+    const PRIORITY_MAP: Record<string, string> = {
+      critical: 'CRITICAL', high: 'HIGH', medium: 'MEDIUM', low: 'LOW',
+    };
+    const STATUS_MAP: Record<string, string> = {
+      'to do': 'TODO', todo: 'TODO', 'in progress': 'IN_PROGRESS',
+      'in review': 'IN_REVIEW', done: 'DONE', completed: 'DONE', blocked: 'BLOCKED',
+    };
+    const PRONOUN_RE = /^(this task|the task|this|it)$/i;
+
+    // Matches: "convert/change/set [title] [priority] [from X] to [priority]"
+    // Handles trailing "priority" as optional, and "from low" suffix
+    const priorityMatch = message.match(
+      /^(?:convert|change|set|update|make|mark)\s+["']?(.+?)["']?\s+(?:priority\s+)?(?:from\s+\w+\s+)?to\s+(critical|high|medium|low)(?:\s+priority)?(?:\s*please)?\.?$/i,
+    );
+    if (priorityMatch) {
+      const rawTitle = priorityMatch[1].trim();
+      const priority = PRIORITY_MAP[priorityMatch[2].toLowerCase()];
+      if (PRONOUN_RE.test(rawTitle)) {
+        if (!context?.recentTaskId) return null;
+        return {
+          intent: ChatIntent.UPDATE_TASK,
+          params: { taskId: context.recentTaskId, priority },
+          requiresConfirmation: true,
+          confirmationMessage: `I'll set the priority to **${priority}**. Confirm?`,
+        };
+      }
+      return {
+        intent: ChatIntent.UPDATE_TASK,
+        params: { taskTitle: rawTitle, priority },
+        requiresConfirmation: true,
+        confirmationMessage: `I'll set the priority of **"${rawTitle}"** to **${priority}**. Confirm?`,
+      };
+    }
+
+    // Matches: "move/mark/set/update [title] to/as [status]"
+    const statusMatch = message.match(
+      /^(?:move|mark|set|update|change)\s+["']?(.+?)["']?\s+(?:task\s+)?(?:as|to)\s+(to do|todo|in progress|in review|done|completed|blocked)(?:\s*please)?\.?$/i,
+    );
+    if (statusMatch) {
+      const rawTitle = statusMatch[1].trim();
+      const status = STATUS_MAP[statusMatch[2].toLowerCase()];
+      if (status) {
+        if (PRONOUN_RE.test(rawTitle)) {
+          if (!context?.recentTaskId) return null;
+          return {
+            intent: ChatIntent.UPDATE_TASK,
+            params: { taskId: context.recentTaskId, status },
+            requiresConfirmation: true,
+            confirmationMessage: `I'll set the status to **${status.replace(/_/g, ' ')}**. Confirm?`,
+          };
+        }
+        return {
+          intent: ChatIntent.UPDATE_TASK,
+          params: { taskTitle: rawTitle, status },
+          requiresConfirmation: true,
+          confirmationMessage: `I'll set the status of **"${rawTitle}"** to **${status.replace(/_/g, ' ')}**. Confirm?`,
+        };
+      }
+    }
+
+    return null;
+  }
+
+  async classify(message: string, context?: { recentTaskId?: string }): Promise<IntentResult> {
     if (this.config.get('FEATURE_INTENT_DETECTION', 'true') !== 'true') {
       return { intent: ChatIntent.QUERY, requiresConfirmation: false };
     }
+
+    // Rule-based classifier — works without LLM, handles common update/status patterns
+    const localResult = this.classifyLocal(message, context);
+    if (localResult) return localResult;
 
     try {
       const response = await withRetry(() => this.openai.chat.completions.create({
@@ -184,7 +254,7 @@ If it's a general question, do NOT use any tool.`,
             intent: ChatIntent.UPDATE_TASK,
             params,
             requiresConfirmation: true,
-            confirmationMessage: `I'll update task ${params.taskId}. Confirm?`,
+            confirmationMessage: `I'll update task **${params.taskTitle || params.taskId}**. Confirm?`,
           };
         }
         case 'delete_task': {
@@ -193,7 +263,7 @@ If it's a general question, do NOT use any tool.`,
             intent: ChatIntent.DELETE_TASK,
             params,
             requiresConfirmation: true,
-            confirmationMessage: `⚠️ I'll permanently delete task ${params.taskId}. This cannot be undone. Confirm?`,
+            confirmationMessage: `⚠️ I'll permanently delete task **${params.taskTitle || params.taskId}**. This cannot be undone. Confirm?`,
           };
         }
         case 'status_report':
@@ -201,11 +271,11 @@ If it's a general question, do NOT use any tool.`,
         case 'query_tasks':
           return { intent: ChatIntent.QUERY, params: args, requiresConfirmation: false };
         default:
-          return { intent: ChatIntent.UNKNOWN, requiresConfirmation: false };
+          return { intent: ChatIntent.QUERY, requiresConfirmation: false };
       }
     } catch (err) {
-      this.logger.error('Intent classification failed', err);
-      return { intent: ChatIntent.UNKNOWN, requiresConfirmation: false };
+      this.logger.warn('Intent classification unavailable, treating as query', (err as Error)?.message);
+      return { intent: ChatIntent.QUERY, requiresConfirmation: false };
     }
   }
 }

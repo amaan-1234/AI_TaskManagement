@@ -1,5 +1,6 @@
 import { Injectable, signal } from '@angular/core';
 import { HttpClient } from '@angular/common/http';
+import { firstValueFrom } from 'rxjs';
 import { AuthService } from './auth.service';
 import { environment } from '../../../environments/environment';
 
@@ -30,6 +31,10 @@ export class ChatService {
     localStorage.getItem(SESSION_STORAGE_KEY) ?? undefined,
   );
   readonly pendingIntent = signal<{ intent: string; params: unknown } | undefined>(undefined);
+  readonly taskMutated = signal(0);
+  readonly pendingUndo = signal<{ token: string; description: string; expiresAt: number } | null>(null);
+
+  private undoTimer: ReturnType<typeof setTimeout> | null = null;
 
   constructor(
     private readonly http: HttpClient,
@@ -57,26 +62,35 @@ export class ChatService {
 
     // If the user is confirming a pending intent, use the dedicated confirm
     // endpoint so the backend can reliably execute the mutation.
-    const CONFIRM_RE = /^(yes|confirm|ok|sure|go ahead|do it|proceed)$/i;
     const pending = this.pendingIntent();
+    const CONFIRM_RE = /^(yes|confirm|ok|sure|go ahead|do it|proceed)$/i;
     if (pending && CONFIRM_RE.test(message.trim())) {
       this.pendingIntent.set(undefined);
       try {
-        const resp = await fetch(`${this.apiBase}/chat/confirm`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${authToken}` },
-          body: JSON.stringify({ intent: pending.intent, params: pending.params, sessionId: this.sessionId() }),
-        });
-        const json = await resp.json() as { data: { message: string } | null; error: string | null };
-        const content = resp.ok
-          ? (json.data?.message ?? 'Done.')
-          : (json.error ?? 'Action failed. Please try again.');
+        // Use HttpClient so the auth interceptor can refresh expired tokens on 401.
+        const json = await firstValueFrom(
+          this.http.post<{ data: { message: string; undoToken?: string; undoDescription?: string } | null; error: string | null }>(
+            `${this.apiBase}/chat/confirm`,
+            { intent: pending.intent, params: pending.params, sessionId: this.sessionId() },
+          ),
+        );
+        const content = json.data?.message ?? 'Done.';
         this.messages.update(msgs =>
           msgs.map(m => m.id === assistantMsg.id ? { ...m, content, streaming: false } : m),
         );
-      } catch {
+        if (json.data?.undoToken) {
+          const token = json.data.undoToken;
+          const description = json.data.undoDescription ?? 'Undo last action';
+          if (this.undoTimer) clearTimeout(this.undoTimer);
+          this.pendingUndo.set({ token, description, expiresAt: Date.now() + 10_000 });
+          this.undoTimer = setTimeout(() => this.pendingUndo.set(null), 10_000);
+        }
+        this.taskMutated.update(n => n + 1);
+      } catch (err: unknown) {
+        const errMsg = (err as { error?: { error?: string }; status?: number })?.error?.error
+          ?? ((err as { status?: number })?.status === 401 ? 'Session expired. Please refresh and try again.' : 'Failed to execute action.');
         this.messages.update(msgs =>
-          msgs.map(m => m.id === assistantMsg.id ? { ...m, content: 'Failed to execute action.', streaming: false } : m),
+          msgs.map(m => m.id === assistantMsg.id ? { ...m, content: errMsg, streaming: false } : m),
         );
       } finally {
         this.isStreaming.set(false);
@@ -141,8 +155,19 @@ export class ChatService {
                     : m,
                 ),
               );
+            } else if (parsed.type === 'mutated') {
+              this.taskMutated.update(n => n + 1);
+            } else if (parsed.type === 'undo') {
+              const undoData = JSON.parse(parsed.data as string) as { token: string; description: string };
+              if (this.undoTimer) clearTimeout(this.undoTimer);
+              this.pendingUndo.set({ token: undoData.token, description: undoData.description, expiresAt: Date.now() + 10_000 });
+              this.undoTimer = setTimeout(() => this.pendingUndo.set(null), 10_000);
             } else if (parsed.type === 'intent') {
-              const intentData = JSON.parse(parsed.data as string) as { intent: string; params: unknown };
+              const raw = parsed.data;
+              const intentData = (typeof raw === 'string' ? JSON.parse(raw) : raw) as {
+                intent: string;
+                params: unknown;
+              };
               this.pendingIntent.set(intentData);
               this.messages.update(msgs =>
                 msgs.map(m =>
@@ -178,6 +203,29 @@ export class ChatService {
         msgs.map(m => m.id === assistantMsg.id ? { ...m, streaming: false } : m),
       );
       this.isStreaming.set(false);
+    }
+  }
+
+  async executeUndo(): Promise<void> {
+    const undo = this.pendingUndo();
+    if (!undo) return;
+    this.pendingUndo.set(null);
+    if (this.undoTimer) { clearTimeout(this.undoTimer); this.undoTimer = null; }
+
+    try {
+      const json = await firstValueFrom(
+        this.http.post<{ data: { message: string } | null }>(
+          `${this.apiBase}/chat/undo`,
+          { token: undo.token, sessionId: this.sessionId() },
+        ),
+      );
+      const content = json.data?.message ?? 'Action undone.';
+      const undoneMsg = { id: crypto.randomUUID(), role: 'assistant' as const, content };
+      this.messages.update(msgs => [...msgs, undoneMsg]);
+      this.taskMutated.update(n => n + 1);
+    } catch {
+      const errMsg = { id: crypto.randomUUID(), role: 'assistant' as const, content: 'Undo failed. The window may have expired.' };
+      this.messages.update(msgs => [...msgs, errMsg]);
     }
   }
 

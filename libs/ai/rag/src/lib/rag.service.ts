@@ -1,4 +1,4 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, forwardRef, Inject } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import OpenAI from 'openai';
 import { Prisma, Role } from '@prisma/client';
@@ -6,6 +6,7 @@ import { PrismaService, getDescendantOrgIds, withRetry } from '@org/shared/utils
 import { EmbeddingsService } from '@org/ai/embeddings';
 import { GuardrailsService } from '@org/ai/guardrails';
 import { AuthUser, ChatSource } from '@org/shared/types';
+import { KnowledgeIngestionService } from './knowledge-ingestion.service';
 import * as fs from 'fs';
 import * as path from 'path';
 
@@ -30,6 +31,8 @@ export class RagService {
     private readonly embeddings: EmbeddingsService,
     private readonly guardrails: GuardrailsService,
     private readonly config: ConfigService,
+    @Inject(forwardRef(() => KnowledgeIngestionService))
+    private readonly knowledge: KnowledgeIngestionService,
   ) {
     this.openai = new OpenAI({
       apiKey: config.getOrThrow<string>('LLM_API_KEY'),
@@ -83,8 +86,7 @@ export class RagService {
 
     // RBAC mirrors tasks.service.ts findAll exactly:
     //   OWNER  — own org + all child orgs
-    //   ADMIN  — own org only
-    //   MEMBER — own org only (all tasks, no per-task restriction)
+    //   ADMIN  — own org only (all tasks)
     //   VIEWER — own org, assigned-to-user tasks only
     if (user.role === Role.OWNER) {
       const orgIds = await getDescendantOrgIds(this.prisma, user.orgId);
@@ -97,7 +99,7 @@ export class RagService {
         ORDER BY te.embedding <=> ${embeddingVector}::vector
         LIMIT ${candidateK}
       `);
-    } else if (user.role === Role.ADMIN || user.role === Role.MEMBER) {
+    } else if (user.role === Role.ADMIN) {
       rawRows = await this.prisma.$queryRaw<RawRow[]>`
         SELECT te.task_id, te.embedding_text,
                1 - (te.embedding <=> ${embeddingVector}::vector) AS similarity
@@ -119,8 +121,10 @@ export class RagService {
       `;
     }
 
-    // Step 3 — keyword overlap re-ranking: 70% semantic + 30% keyword overlap.
-    const rows = this.reRank(query, rawRows, topK);
+    // Step 3 — discard results below similarity threshold, then re-rank.
+    const SIMILARITY_THRESHOLD = 0.75;
+    const aboveThreshold = rawRows.filter((r) => Number(r.similarity) >= SIMILARITY_THRESHOLD);
+    const rows = this.reRank(query, aboveThreshold, topK);
 
     const latencyMs = Date.now() - startTime;
     this.logger.debug(
@@ -159,7 +163,10 @@ export class RagService {
     }
 
     const retrievalStart = Date.now();
-    const retrieved = await this.retrieveRelevantTasks(sanitized, user);
+    const [retrieved, knowledgeChunks] = await Promise.all([
+      this.retrieveRelevantTasks(sanitized, user),
+      this.knowledge.retrieve(sanitized, 3),
+    ]);
     const retrievalLatencyMs = Date.now() - retrievalStart;
 
     // Build the CONTEXT block that goes inside the system prompt.
@@ -167,8 +174,15 @@ export class RagService {
       .map((t, i) => `[${i + 1}] Task ID: ${t.taskId}\n${t.content}`)
       .join('\n\n---\n\n');
 
+    const knowledgeBlock = knowledgeChunks.length > 0
+      ? '\n\nKNOWLEDGE BASE:\n' + knowledgeChunks
+        .map((k) => `[${k.sourceName}${k.sectionHeading ? ' › ' + k.sectionHeading : ''}]\n${k.chunkText}`)
+        .join('\n\n---\n\n')
+      : '';
+
     const contextBlock = [
       semanticBlock || 'No relevant tasks found.',
+      knowledgeBlock,
       filterContext ? `\nFILTERED TASK LIST (matches user criteria):\n${filterContext}` : '',
     ].filter(Boolean).join('\n\n');
 

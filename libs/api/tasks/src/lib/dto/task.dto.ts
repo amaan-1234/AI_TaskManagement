@@ -130,6 +130,11 @@ export class TaskFilterDto {
   @IsOptional()
   @Type(() => Number)
   limit?: number = 20;
+
+  @ApiPropertyOptional({ enum: ['asc', 'desc'], description: 'Sort by due date (asc = soonest first)' })
+  @IsString()
+  @IsOptional()
+  sortByDue?: 'asc' | 'desc';
 }
 
 export class AcceptTagSuggestionsDto {

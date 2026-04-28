@@ -58,7 +58,7 @@ export class AdminController {
   }
 
   @Patch('members/:userId/role')
-  @ApiOperation({ summary: 'Update a member\'s role (Admin+; ADMIN cannot promote above MEMBER)' })
+  @ApiOperation({ summary: 'Update a member\'s role (Admin+; ADMIN cannot promote above VIEWER)' })
   async updateMemberRole(
     @Param('userId', ParseUUIDPipe) userId: string,
     @Body() dto: UpdateRoleDto,
@@ -66,9 +66,9 @@ export class AdminController {
   ) {
     if (userId === user.id) throw new BadRequestException('Cannot change your own role');
 
-    // ADMIN can only assign VIEWER or MEMBER — only OWNER can assign ADMIN or OWNER.
+    // ADMIN can only assign VIEWER — only OWNER can assign ADMIN or OWNER.
     if (user.role === Role.ADMIN && (dto.role === Role.ADMIN || dto.role === Role.OWNER)) {
-      throw new ForbiddenException('Admins can only assign VIEWER or MEMBER');
+      throw new ForbiddenException('Admins can only assign VIEWER');
     }
 
     // Prevent removing the last OWNER.
@@ -151,9 +151,9 @@ export class AdminController {
   @Post('invitations')
   @ApiOperation({ summary: 'Create an invitation link for a new member (Admin+)' })
   async createInvitation(@Body() dto: CreateInviteDto, @CurrentUser() user: AuthUser) {
-    // ADMINs can only invite VIEWER or MEMBER
+    // ADMINs can only invite VIEWER
     if (user.role === Role.ADMIN && (dto.role === Role.ADMIN || dto.role === Role.OWNER)) {
-      throw new ForbiddenException('Admins can only invite VIEWER or MEMBER');
+      throw new ForbiddenException('Admins can only invite VIEWER');
     }
 
     const existing = await this.prisma.invitation.findFirst({

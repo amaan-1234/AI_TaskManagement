@@ -38,3 +38,15 @@ async function bootstrap() {
 }
 
 bootstrap();
+
+// Trigger restart for embedding backfill
+
+// Trigger restart for chat service change
+
+// Trigger restart for chat service change 2
+
+// Trigger restart for chat service change 3
+
+// Trigger restart for chat service change 4
+
+// Trigger restart for rag system prompt

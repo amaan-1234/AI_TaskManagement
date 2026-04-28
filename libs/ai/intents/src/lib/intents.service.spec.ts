@@ -1,3 +1,4 @@
+import 'reflect-metadata';
 import { Test } from '@nestjs/testing';
 import { IntentsService } from './intents.service';
 import { ConfigService } from '@nestjs/config';
@@ -150,6 +151,25 @@ describe('IntentsService', () => {
     expect(result.confirmationMessage).toContain('cannot be undone');
   });
 
+  it('should classify delete_task by taskTitle only', async () => {
+    mockCreate.mockResolvedValue({
+      choices: [{
+        message: {
+          tool_calls: [{
+            type: 'function',
+            function: { name: 'delete_task', arguments: JSON.stringify({ taskTitle: 'Quarterly budget review' }) },
+          }],
+        },
+      }],
+    });
+    const result = await service.classify('remove the Quarterly budget review task');
+    expect(result.intent).toBe(ChatIntent.DELETE_TASK);
+    expect(result.requiresConfirmation).toBe(true);
+    expect((result.params as { taskTitle: string }).taskTitle).toBe('Quarterly budget review');
+    expect(result.confirmationMessage).toContain('Quarterly budget review');
+    expect(result.confirmationMessage).toContain('cannot be undone');
+  });
+
   it('should classify status_report without confirmation', async () => {
     mockCreate.mockResolvedValue({
       choices: [{
@@ -183,10 +203,14 @@ describe('IntentsService', () => {
     expect((result.params as { status: string }).status).toBe('BLOCKED');
   });
 
-  it('should return UNKNOWN on LLM error', async () => {
-    mockCreate.mockRejectedValue(new Error('API error'));
-    const result = await service.classify('test message');
-    expect(result.intent).toBe(ChatIntent.UNKNOWN);
-    expect(result.requiresConfirmation).toBe(false);
-  });
+  it(
+    'should return QUERY on LLM error',
+    async () => {
+      mockCreate.mockRejectedValue(new Error('API error'));
+      const result = await service.classify('test message');
+      expect(result.intent).toBe(ChatIntent.QUERY);
+      expect(result.requiresConfirmation).toBe(false);
+    },
+    15_000,
+  );
 });

@@ -54,6 +54,7 @@ export interface TaskFilter {
   category?: string;
   search?: string;
   semanticSearch?: boolean;
+  sortByDue?: 'asc' | 'desc';
   page?: number;
   limit?: number;
 }
@@ -76,6 +77,7 @@ export class TasksService {
     if (filter.category) params = params.set('category', filter.category);
     if (filter.search) params = params.set('search', filter.search);
     if (filter.semanticSearch) params = params.set('semanticSearch', 'true');
+    if (filter.sortByDue) params = params.set('sortByDue', filter.sortByDue);
     if (filter.page) params = params.set('page', filter.page.toString());
     if (filter.limit) params = params.set('limit', filter.limit.toString());
 

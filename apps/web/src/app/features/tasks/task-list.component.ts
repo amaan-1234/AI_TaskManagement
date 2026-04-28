@@ -1,10 +1,11 @@
-import { Component, OnInit, signal } from '@angular/core';
+import { Component, OnInit, signal, effect, inject } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { RouterLink } from '@angular/router';
 import { SlicePipe, DatePipe } from '@angular/common';
 import { ScrollingModule } from '@angular/cdk/scrolling';
 import { TasksService, Task, TaskFilter, TaskStatus, TaskPriority, TagSuggestions } from '../../core/services/tasks.service';
 import { AuthService } from '../../core/services/auth.service';
+import { ChatService } from '../../core/services/chat.service';
 import { ChatPanelComponent } from '../chat/chat-panel.component';
 
 const STATUS_COLORS: Record<TaskStatus, string> = {
@@ -105,6 +106,10 @@ const PRIORITY_COLORS: Record<TaskPriority, string> = {
               <option value="MEDIUM">Medium</option>
               <option value="LOW">Low</option>
             </select>
+
+            <button class="sort-due-btn" (click)="toggleSortByDue()" [class.active]="filter.sortByDue" title="Sort by due date">
+              📅 Due {{ !filter.sortByDue ? '' : filter.sortByDue === 'asc' ? '↑' : '↓' }}
+            </button>
           </div>
 
           @if (authService.currentRole() !== 'VIEWER') {
@@ -214,8 +219,11 @@ const PRIORITY_COLORS: Record<TaskPriority, string> = {
                     @if (task.recurrence) {
                       <span class="recurrence-badge" [title]="'Repeats ' + task.recurrence">🔁 {{ task.recurrence }}</span>
                     }
+                    @if (task.dueDate && isOverdue(task.dueDate) && task.status !== 'DONE') {
+                      <span class="overdue-badge">OVERDUE</span>
+                    }
                     @if (task.dueDate) {
-                      <span class="task-footer" [class.overdue]="isOverdue(task.dueDate)">
+                      <span class="task-footer" [class.overdue]="isOverdue(task.dueDate) && task.status !== 'DONE'">
                         {{ task.dueDate | date:'MMM d' }}
                       </span>
                     }
@@ -288,6 +296,10 @@ const PRIORITY_COLORS: Record<TaskPriority, string> = {
     .tag-row { display:flex; flex-wrap:wrap; gap:4px; margin-top:6px; }
     .tag { background:var(--bg-page); padding:2px 8px; border-radius:var(--radius-pill); font-size:.72rem; color:var(--text-secondary); border:1px solid var(--border-color); }
     .recurrence-badge { padding:2px 8px; background:#f0fdf4; color:#15803d; border:1px solid #86efac; border-radius:var(--radius-pill); font-size:.72rem; font-weight:600; }
+    .overdue-badge { padding:2px 8px; background:#fef2f2; color:#dc2626; border:1px solid #fca5a5; border-radius:var(--radius-pill); font-size:.7rem; font-weight:700; letter-spacing:.04em; }
+    .sort-due-btn { padding:9px 12px; border:1.5px solid var(--border-color); border-radius:var(--radius-md); cursor:pointer; background:#fff; font-size:.8rem; font-weight:600; color:var(--text-secondary); transition:all .15s; white-space:nowrap; }
+    .sort-due-btn.active { border-color:var(--color-primary); color:var(--color-primary); background:var(--color-primary-light); }
+    .sort-due-btn:hover { background:var(--bg-hover); }
 
     /* States */
     .loading,.empty-state { text-align:center; padding:80px 40px; color:var(--text-secondary); }
@@ -341,7 +353,14 @@ export class TaskListComponent implements OnInit {
   private searchDebounce: ReturnType<typeof setTimeout> | null = null;
   private suggestionDebounce: ReturnType<typeof setTimeout> | null = null;
 
-  constructor(readonly tasksService: TasksService, readonly authService: AuthService) {}
+  private readonly chatService = inject(ChatService);
+
+  constructor(readonly tasksService: TasksService, readonly authService: AuthService) {
+    effect(() => {
+      const n = this.chatService.taskMutated();
+      if (n > 0) this.loadTasks();
+    });
+  }
 
   ngOnInit() {
     this.loadTasks();
@@ -364,6 +383,11 @@ export class TaskListComponent implements OnInit {
 
   toggleSemanticSearch() {
     this.filter.semanticSearch = !this.filter.semanticSearch;
+    this.loadTasks();
+  }
+
+  toggleSortByDue() {
+    this.filter = { ...this.filter, sortByDue: this.filter.sortByDue === 'asc' ? 'desc' : 'asc', page: 1 };
     this.loadTasks();
   }
 

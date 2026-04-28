@@ -42,21 +42,9 @@ describe('RolesGuard', () => {
     expect(guard.canActivate(ctx)).toBe(true);
   });
 
-  it('denies MEMBER from ADMIN-only route', () => {
+  it('denies VIEWER from ADMIN-only route', () => {
     jest.spyOn(reflector, 'getAllAndOverride').mockReturnValue([Role.ADMIN]);
-    const ctx = makeContext({ role: Role.MEMBER });
-    expect(() => guard.canActivate(ctx)).toThrow(ForbiddenException);
-  });
-
-  it('denies VIEWER from MEMBER route', () => {
-    jest.spyOn(reflector, 'getAllAndOverride').mockReturnValue([Role.MEMBER]);
     const ctx = makeContext({ role: Role.VIEWER });
     expect(() => guard.canActivate(ctx)).toThrow(ForbiddenException);
-  });
-
-  it('allows MEMBER to access MEMBER+ route', () => {
-    jest.spyOn(reflector, 'getAllAndOverride').mockReturnValue([Role.MEMBER]);
-    const ctx = makeContext({ role: Role.MEMBER });
-    expect(guard.canActivate(ctx)).toBe(true);
   });
 });

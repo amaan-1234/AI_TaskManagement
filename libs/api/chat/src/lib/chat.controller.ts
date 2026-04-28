@@ -9,8 +9,10 @@ import {
   HttpCode,
   HttpStatus,
   UseGuards,
+  Logger,
 } from '@nestjs/common';
 import { ApiTags, ApiBearerAuth, ApiOperation } from '@nestjs/swagger';
+import { Throttle } from '@nestjs/throttler';
 import { Response } from 'express';
 import { ChatService } from './chat.service';
 import { ChatAskDto, ChatHistoryQueryDto } from './dto/chat.dto';
@@ -23,9 +25,12 @@ import type { AuthUser } from '@org/shared/types';
 @Controller('chat')
 @UseGuards(RolesGuard)
 export class ChatController {
+  private readonly logger = new Logger(ChatController.name);
+
   constructor(private readonly chatService: ChatService) {}
 
   @Post('ask')
+  @Throttle({ default: { ttl: 60000, limit: 20 } })
   @ApiOperation({ summary: 'Ask a question (SSE streaming response)' })
   async ask(
     @Body() dto: ChatAskDto,
@@ -54,6 +59,10 @@ export class ChatController {
           res.write(`data: ${JSON.stringify({ type: 'sources', data: chunk.data })}\n\n`);
         } else if (chunk.type === 'intent') {
           res.write(`data: ${JSON.stringify({ type: 'intent', data: chunk.data })}\n\n`);
+        } else if (chunk.type === 'mutated') {
+          res.write(`data: ${JSON.stringify({ type: 'mutated', data: '' })}\n\n`);
+        } else if (chunk.type === 'undo') {
+          res.write(`data: ${JSON.stringify({ type: 'undo', data: chunk.data })}\n\n`);
         } else if (chunk.type === 'error') {
           res.write(`data: ${JSON.stringify({ type: 'error', data: chunk.data })}\n\n`);
         }
@@ -63,6 +72,7 @@ export class ChatController {
         }
       }
     } catch (err) {
+      this.logger.error(`Chat stream error for user ${user.id}`, err);
       res.write(`data: ${JSON.stringify({ type: 'error', data: 'An unexpected error occurred.' })}\n\n`);
     } finally {
       res.write('data: [DONE]\n\n');
@@ -83,6 +93,17 @@ export class ChatController {
       user,
       body.sessionId,
     );
+    return ok(result);
+  }
+
+  @Post('undo')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({ summary: 'Undo the last reversible mutation within the 10-second window' })
+  async undoAction(
+    @Body() body: { token: string; sessionId: string },
+    @CurrentUser() user: AuthUser,
+  ) {
+    const result = await this.chatService.undoMutation(body.token, user, body.sessionId);
     return ok(result);
   }
 

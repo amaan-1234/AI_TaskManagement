@@ -215,8 +215,10 @@ export class TasksService {
         `;
       }
 
-      similarityMap = new Map(rows.map((r) => [r.task_id, Number(r.similarity)]));
-      where.id = { in: rows.map((r) => r.task_id) };
+      const SIMILARITY_THRESHOLD = 0.75;
+      const filtered = rows.filter((r) => Number(r.similarity) >= SIMILARITY_THRESHOLD);
+      similarityMap = new Map(filtered.map((r) => [r.task_id, Number(r.similarity)]));
+      where.id = { in: filtered.map((r) => r.task_id) };
       } // end if (queryVector)
     }
 
@@ -224,12 +226,17 @@ export class TasksService {
     const limit = filter.limit ?? 20;
     const skip = (page - 1) * limit;
 
+    const sortDir = filter.sortByDue === 'asc' || filter.sortByDue === 'desc' ? filter.sortByDue : null;
+    const defaultOrder: Prisma.TaskOrderByWithRelationInput = sortDir
+      ? { dueDate: { sort: sortDir, nulls: 'last' } }
+      : { createdAt: 'desc' };
+
     const [rawTasks, total] = await Promise.all([
       this.prisma.task.findMany({
         where,
         include: this.taskInclude(),
         // When doing semantic search, ordering is applied in JS to preserve similarity rank.
-        orderBy: similarityMap ? undefined : { createdAt: 'desc' },
+        orderBy: similarityMap ? undefined : defaultOrder,
         skip: similarityMap ? 0 : skip,
         take: similarityMap ? undefined : limit,
       }),
@@ -264,7 +271,7 @@ export class TasksService {
   async update(id: string, dto: UpdateTaskDto, user: AuthUser) {
     const task = await this.findOne(id, user);
 
-    if (user.role === Role.MEMBER && task.createdById !== user.id) {
+    if (user.role === Role.VIEWER && task.createdById !== user.id) {
       throw new ForbiddenException('You can only update your own tasks');
     }
 

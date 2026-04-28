@@ -89,10 +89,6 @@ describe('TasksService', () => {
       expect(result.deleted).toBe(true);
     });
 
-    it('denies MEMBER from deleting task', async () => {
-      await expect(service.remove('task-1', makeUser(Role.MEMBER))).rejects.toThrow(ForbiddenException);
-    });
-
     it('denies VIEWER from deleting task', async () => {
       await expect(service.remove('task-1', makeUser(Role.VIEWER))).rejects.toThrow(ForbiddenException);
     });
@@ -102,7 +98,7 @@ describe('TasksService', () => {
     it('creates task and emits embedding event', async () => {
       const task = makeTask({ title: 'New task' });
       (prisma.task.create as jest.Mock).mockResolvedValue(task);
-      await service.create({ title: 'New task' }, makeUser(Role.MEMBER));
+      await service.create({ title: 'New task' }, makeUser(Role.ADMIN));
       expect(events.emit).toHaveBeenCalledWith('task.updated', expect.any(Object));
     });
   });

@@ -6,9 +6,8 @@ import { AuthUser } from '@org/shared/types';
 
 const ROLE_HIERARCHY: Record<Role, number> = {
   [Role.VIEWER]: 0,
-  [Role.MEMBER]: 1,
-  [Role.ADMIN]: 2,
-  [Role.OWNER]: 3,
+  [Role.ADMIN]: 1,
+  [Role.OWNER]: 2,
 };
 
 @Injectable()

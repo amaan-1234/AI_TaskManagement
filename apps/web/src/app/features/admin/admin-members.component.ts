@@ -16,10 +16,9 @@ interface Member {
   joinedAt: string;
 }
 
-const ROLES = ['VIEWER', 'MEMBER', 'ADMIN', 'OWNER'];
+const ROLES = ['VIEWER', 'ADMIN', 'OWNER'];
 const ROLE_COLORS: Record<string, string> = {
   VIEWER: 'role-viewer',
-  MEMBER: 'role-member',
   ADMIN:  'role-admin',
   OWNER:  'role-owner',
 };
@@ -55,7 +54,7 @@ const ROLE_COLORS: Record<string, string> = {
               <p class="subtitle">
                 Manage access levels for your organisation.
                 @if (!authService.isOwner()) {
-                  <span class="note"> Admins can assign VIEWER or MEMBER only.</span>
+                  <span class="note"> Admins can assign VIEWER only.</span>
                 }
               </p>
             </div>
@@ -277,7 +276,7 @@ export class AdminMembersComponent implements OnInit {
   // Invite modal state
   showInviteModal  = signal(false);
   inviteEmailInput = '';
-  inviteRoleInput  = 'MEMBER';
+  inviteRoleInput  = 'VIEWER';
   sendingInvite    = signal(false);
   inviteError      = signal('');
   inviteLink       = signal('');
@@ -354,12 +353,12 @@ export class AdminMembersComponent implements OnInit {
 
   availableRoles(): string[] {
     if (this.authService.isOwner()) return ROLES;
-    return ['VIEWER', 'MEMBER']; // ADMINs can only assign up to MEMBER
+    return ['VIEWER']; // ADMINs can only assign VIEWER
   }
 
   canAssign(targetRole: string): boolean {
     if (this.authService.isOwner()) return true;
-    // ADMIN can reassign VIEWER/MEMBER but NOT existing ADMIN/OWNER
+    // ADMIN can reassign VIEWER but NOT existing ADMIN/OWNER
     return !['ADMIN', 'OWNER'].includes(targetRole);
   }
 

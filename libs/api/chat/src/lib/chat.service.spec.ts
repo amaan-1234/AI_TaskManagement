@@ -4,6 +4,7 @@ import { PrismaService } from '@org/shared/utils';
 import { RagService } from '@org/ai/rag';
 import { IntentsService } from '@org/ai/intents';
 import { TasksService } from '@org/api/tasks';
+import { InsightsService } from '@org/ai/insights';
 import { ChatIntent } from '@org/shared/types';
 
 describe('ChatService', () => {
@@ -17,8 +18,10 @@ describe('ChatService', () => {
 
   beforeEach(async () => {
     mockPrisma = {
-      chatSession: { findFirst: jest.fn(), create: jest.fn() },
+      chatSession: { findFirst: jest.fn(), create: jest.fn(), findMany: jest.fn() },
       chatMessage: { findMany: jest.fn(), create: jest.fn(), count: jest.fn(), deleteMany: jest.fn() },
+      task: { findFirst: jest.fn(), findMany: jest.fn() },
+      $queryRaw: jest.fn(),
     };
 
     mockRag = {
@@ -41,6 +44,7 @@ describe('ChatService', () => {
         { provide: PrismaService, useValue: mockPrisma },
         { provide: RagService, useValue: mockRag },
         { provide: IntentsService, useValue: mockIntents },
+        { provide: InsightsService, useValue: { generateStandupReport: jest.fn() } },
         { provide: TasksService, useValue: mockTasks },
       ],
     }).compile();
@@ -103,6 +107,51 @@ describe('ChatService', () => {
       expect(chunks[0].type).toBe('token');
       expect(mockRag.streamAnswer).toHaveBeenCalled();
     });
+
+    it('should execute pending delete when user sends a natural confirmation', async () => {
+      const tid = '550e8400-e29b-41d4-a716-446655440000';
+      mockPrisma.chatMessage.findMany.mockImplementation((args: { orderBy?: { createdAt: string } }) => {
+        if (args.orderBy?.createdAt === 'desc') {
+          return Promise.resolve([
+            {
+              role: 'assistant',
+              content: 'Confirm delete?',
+              sources: {
+                intent: ChatIntent.DELETE_TASK,
+                params: { taskId: tid },
+              },
+            },
+          ]);
+        }
+        return Promise.resolve([]);
+      });
+      mockIntents.classify.mockResolvedValue({
+        intent: ChatIntent.QUERY,
+        requiresConfirmation: false,
+      });
+      mockPrisma.task.findFirst.mockResolvedValue({
+        id: tid,
+        title: 'My task',
+        status: 'TODO',
+        priority: 'HIGH',
+        description: null,
+        assigneeId: null,
+        dueDate: null,
+        category: null,
+        tags: [],
+      });
+      mockTasks.remove.mockResolvedValue(undefined);
+      mockPrisma.chatMessage.create.mockResolvedValue({});
+
+      const chunks: unknown[] = [];
+      for await (const chunk of service.streamResponse('yes please', mockUser, 's1')) {
+        chunks.push(chunk);
+      }
+
+      expect(chunks.some((c: any) => c.type === 'mutated')).toBe(true);
+      expect(chunks.some((c: any) => c.type === 'token' && String(c.data).includes('Deleted'))).toBe(true);
+      expect(mockTasks.remove).toHaveBeenCalledWith(tid, mockUser);
+    });
   });
 
   describe('executeMutation', () => {
@@ -120,10 +169,22 @@ describe('ChatService', () => {
     });
 
     it('should delete task for DELETE_TASK intent', async () => {
-      mockTasks.remove.mockResolvedValue({ deleted: true });
+      const tid = '550e8400-e29b-41d4-a716-446655440099';
+      mockPrisma.task.findFirst.mockResolvedValue({
+        id: tid,
+        title: 'T',
+        status: 'TODO',
+        priority: 'HIGH',
+        description: null,
+        assigneeId: null,
+        dueDate: null,
+        category: null,
+        tags: [],
+      });
+      mockTasks.remove.mockResolvedValue(undefined);
       const result = await service.executeMutation(
         ChatIntent.DELETE_TASK,
-        { taskId: 't1' } as any,
+        { taskId: tid } as any,
         mockUser,
         's1',
       );
